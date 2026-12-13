@@ -171,6 +171,13 @@ public sealed class PackReader : IDisposable
     public int Retries { get; init; } = DefaultRetries;
     public const int DefaultRetries = 2;
 
+    /// <summary>
+    /// A pack that could not be opened at all is not tried again by this reader (restore --salvage asks for each of its 64
+    /// chunks, and every try can take a drive half a minute).
+    /// </summary>
+    public bool RememberBadPacks { get; init; }
+    readonly Dictionary<int, string> badPacks = new();
+
     /// <summary>A read that came right only on a later attempt (what was wrong the first time).</summary>
     public Action<string>? Reread { get; init; }
 
@@ -316,6 +323,13 @@ public sealed class PackReader : IDisposable
     void OpenPack(int pack)
     {
         if (headerPack == pack && file != null) return;
+        if (badPacks.TryGetValue(pack, out string? known)) throw new InvalidDataException(known);
+        try { OpenPackFile(pack); }
+        catch (InvalidDataException ex) when (RememberBadPacks) { badPacks[pack] = ex.Message; throw; }
+    }
+
+    void OpenPackFile(int pack)
+    {
         file?.Dispose();
         file = null;
         aes?.Dispose();

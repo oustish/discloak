@@ -4,6 +4,25 @@ What changed in each version of Discloak, called **bdxl** before 0.8.0 (the entr
 name). Versions are `major.minor.patch`; see [CONTRIBUTING.md](CONTRIBUTING.md#versions) for what raises which part.
 `discloak version` shows the version of an exe.
 
+## 0.15.0 - 2026-12-13
+
+- **After a key rotation, everything staged uses the new key** - now also a session appended to an older disc
+  (`stage --append`) and the packs `restage` rebuilds. Before, both kept the disc's old key, so a leaked old password
+  still opened files stored long after the rotation, against what the guide said. Each pack and manifest names its key,
+  so a disc with both reads as one, also in older versions (0.8.0 and later). Packs that `restage --from` takes over
+  keep the key they have; it says how many do.
+  **Check**: if you rotated the key because it leaked and appended to older discs since, those sessions are still open to the old
+  password. `restage` without `--from` and burning the disc again is the way to the new key.
+- **Repair data for the files a disc cannot be read without** when the catalog is lost: its manifest, `discloak.key` and
+  `disc.json` each had a single copy on the disc. The new folder `_repair\` (about 17 MB; `plan` keeps room for it) lets
+  them be rebuilt when up to a fifth of them is damaged. `init --key-from`, `scandisc` and `stage --append --mount` use it on
+  their own; `verify` checks it. A disc filled by one large file, or by the next part of a split begun earlier, goes
+  without it. Older versions ignore the folder. The packs themselves have no repair data: for those there are `copies`.
+- **`restore --salvage`** keeps what can be read of a file that is damaged on every mounted disc, instead of nothing. Two
+  damaged copies with different bad spots give the whole file back. Otherwise it is written as `<name>.damaged`, with
+  zeros where nothing could be read, and `<name>.damaged.txt` lists those places. A compressed file can only be unpacked up
+  to the first of them; a split file is joined from its parts as they are.
+
 ## 0.14.0 - 2026-12-13
 
 `scan` and `stage` say what they did not take. Scripts: both can now end with **exit code 2** where they ended with 0.

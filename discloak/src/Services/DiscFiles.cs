@@ -81,16 +81,34 @@ public static class DiscFiles
         {
             try
             {
-                byte[] bytes = File.ReadAllBytes(path);
+                var (lines, bytes) = ReadManifestFile(mount, path, keys);
                 if (hashes != null) hashes[session] = Convert.ToHexString(SHA256.HashData(bytes));
-                sessions.Add(OpenManifest(bytes, keys, Path.GetFileName(path)));
+                sessions.Add(lines);
             }
-            catch (InvalidDataException ex)
+            catch (Exception ex) when (ex is InvalidDataException or IOException)
             {
                 throw new UserException($"Cannot read {Path.GetFileName(path)}: {ex.Message}." + (ex.Message.Contains("another key") ? " " + OtherCatalogHint(mount) : ""));
             }
         }
         return Merge(sessions);
+    }
+
+    /// <summary>One manifest file: its lines and its bytes as they were written - rebuilt from the disc's repair data if it is damaged.</summary>
+    static (List<ManifestLine> Lines, byte[] Bytes) ReadManifestFile(string mount, string path, KeyRing keys)
+    {
+        string name = Path.GetFileName(path);
+        try
+        {
+            byte[] bytes = File.ReadAllBytes(path);
+            return (OpenManifest(bytes, keys, name), bytes);
+        }
+        catch (Exception ex) when (ex is InvalidDataException or IOException)
+        {
+            if (DiscRepair.Read(mount, name) is not { } repaired) throw;
+            var lines = OpenManifest(repaired, keys, name);   // the same error again if it is not damage (another key)
+            Console.WriteLine($"Note: {name} is damaged; it was rebuilt from the repair data in {DiscRepair.FolderName}.");
+            return (lines, repaired);
+        }
     }
 
     /// <summary>The lines of one manifest file (InvalidDataException: damaged, or another key).</summary>
@@ -136,11 +154,13 @@ public static class DiscFiles
         "This disc belongs to another catalog. Use that catalog, or make one from the disc's own key: " +
         $"discloak init --key-from \"{mount}\" --catalog <new folder>   (asks for the password the disc was staged with)";
 
-    /// <summary>disc.json of a mounted disc, or null (none, or it cannot be read).</summary>
+    /// <summary>disc.json of a mounted disc, rebuilt from the disc's repair data if it cannot be read; or null.</summary>
     public static DiscInfo? ReadInfo(string mount)
     {
-        try { return JsonStore.ReadObject<DiscInfo>(Path.Combine(mount, InfoName)); }
-        catch (Exception ex) when (ex is JsonException or IOException) { return null; }
+        try { if (JsonStore.ReadObject<DiscInfo>(Path.Combine(mount, InfoName)) is { Label.Length: > 0 } info) return info; }
+        catch (Exception ex) when (ex is JsonException or IOException) { }
+        try { return DiscRepair.Read(mount, InfoName) is { } bytes ? JsonStore.ParseObject<DiscInfo>(bytes, InfoName) : null; }
+        catch (JsonException) { return null; }
     }
 
     /// <summary>The drive that holds path (longest matching root), or null.</summary>
@@ -179,6 +199,10 @@ public static class DiscFiles
         manifest.enc          which file lies where in that stream: one JSON object per line, encrypted
         manifest.sN.enc       (a disc with several sessions) the files session N added - read every manifest
         _catalog/             (optional) a backup of the whole catalog, see its own README.txt
+        _repair/              (from 0.15.0, where there was room) repair data for manifest*.enc, discloak.key and disc.json:
+                              <name>.repair.json: the file cut into blocks of blockSize (the last one filled up with zeros),
+                              the SHA-256 of each and of the repair blocks; <name>.par: the repair blocks, Reed-Solomon over
+                              GF(256), polynomial 0x11D, repair block j = sum of data block i / (j xor (parityBlocks + i))
         _program/             (from 0.9.0, unless left out) the program that wrote this disc: discloak.exe (Windows x64,
                               self-contained: needs nothing installed), its source code (discloak-<version>-source.zip:
                               the exact code it was built from) and its licenses

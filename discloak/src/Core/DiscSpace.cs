@@ -47,6 +47,9 @@ public static class DiscSpace
             entries++;
             total += e is FileInfo f ? RoundUp(f.Length) + Sector : Folder(e.FullName);
         }
-        return total + Sector + RoundUp((long)entries * FolderEntry);   // the folder's own entry and its list
+        return total + Folder(entries);
     }
+
+    /// <summary>A folder's own entry and its list of `entries` files.</summary>
+    public static long Folder(int entries) => Sector + RoundUp((long)entries * FolderEntry);
 }

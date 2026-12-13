@@ -155,8 +155,9 @@ public sealed class Archive
     /// the part size of a new split, still follow the blank discs.
     /// </summary>
     /// <param name="programSpace">kept free on every disc for the program folder (DiscProgram.SpaceFor)</param>
+    /// <param name="repairSpace">also kept free on every disc, for DiscRepair - unless something pending only fits without it</param>
     /// <param name="packing">Packing.Largest (Allocate) or Packing.Sequential (Packer.Sequential, in ExplorerOrder)</param>
-    public PlanResult MakePlan(bool split = false, IReadOnlyList<BlankDisc>? into = null, long programSpace = 0, string packing = Packing.Largest)
+    public PlanResult MakePlan(bool split = false, IReadOnlyList<BlankDisc>? into = null, long programSpace = 0, string packing = Packing.Largest, long repairSpace = 0)
     {
         var live = LiveCopies();
         var onDiscs = into != null ? LiveCopies(withDamaged: true) : live;   // a damaged copy still takes up its disc
@@ -170,10 +171,19 @@ public sealed class Archive
 
         // the room of a disc is what its packs can hold (DiscFormat.Room); a piece takes its stored size (whole files
         // maybe compressed, sizes counted by scan; parts never) and its line in the disc's manifest. The program
-        // folder (DiscProgram) comes out of every disc's room, like the manifest.
-        Func<BlankDisc, long> roomOf = b => DiscFormat.Room(Math.Max(0, b.Usable - programSpace));
-        long largest = cat.Blanks.Select(roomOf).DefaultIfEmpty(0).Max();
+        // folder (DiscProgram) comes out of every disc's room, like the manifest, and the repair data (DiscRepair) too.
+        Func<BlankDisc, long> roomOf = b => DiscFormat.Room(Math.Max(0, b.Usable - programSpace - repairSpace));
         Func<Piece, long> sizeOf = p => StoredSizeOf(cat.Settings, p) + DiscSpace.ManifestShare(p);
+        long largest = cat.Blanks.Select(roomOf).DefaultIfEmpty(0).Max();
+        if (repairSpace > 0)
+        {
+            // a file that fills a whole disc, or the next part of one split before there was repair data (its parts are as
+            // large as a disc was then), goes before it: 'stage' writes the repair data only where room is left
+            long with = largest, without = cat.Blanks.Select(b => DiscFormat.Room(Math.Max(0, b.Usable - programSpace))).DefaultIfEmpty(0).Max();
+            if (pendingFiles.Any(f => (Layouts(live[f.Sha256], f.Sha256).FirstOrDefault() is { } had ? SplitLayout.Pieces(f, had.PartSize).Max(sizeOf) : sizeOf(Piece.Whole(f)))
+                                      is var size && size > with && size <= without))
+                (repairSpace, largest) = (0, without);
+        }
         long PartSizeFor(FileRecord f) => largest - DiscSpace.ManifestShare(new Piece(f, 1, 2, 0, 0));
         var pending = new List<Piece>();
         var copyOf = new List<int>();   // per pending piece: which of its missing copies it is (0: the first) - sequential runs

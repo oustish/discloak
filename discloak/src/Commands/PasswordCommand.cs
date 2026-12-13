@@ -21,7 +21,8 @@ public sealed class PasswordCommand : ICommand
           --rotate-key   also start a new master key (for when the old password or key may have leaked):
                            - the catalog is encrypted again with it, and every new disc, catalog backup and session uses it
                            - older keys stay in the catalog's key ring (in discloak.key, under the new password), so every
-                             disc stays readable; appended sessions and 'restage' keep a disc's own key
+                             disc stays readable; a session appended to an older disc uses the new key too, and so does
+                             'restage' for every pack it rebuilds (those it takes over with --from keep theirs)
                            - the recovery key, if there is one, is replaced too (shown once)
                          A leaked old password or key can still open only what was made before: the discs (and their _catalog
                          backups) of that time.

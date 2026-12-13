@@ -126,15 +126,18 @@ discloak password change --rotate-key
 
 1. Unlocks with the current password (or `--recovery`).
 2. Asks for a new password.
-3. Creates a new master key. The catalog is re-encrypted with it, and everything staged from now on uses it.
-4. Older keys stay in the catalog's *key ring*, so every older disc stays readable, and `stage --append` /
-   `restage` of an older disc keep using that disc's own key.
+3. Creates a new master key. The catalog is re-encrypted with it, and everything staged from now on uses it: new discs,
+   and since 0.15.0 also sessions appended to older discs.
+4. Older keys stay in the catalog's *key ring*, so every older disc stays readable. A disc can hold packs of
+   both: each names its own key.
 5. If you had a recovery key, **a new one is shown**: the old one cannot protect the new key. Keep the new one;
    destroy the old one if a leak is why you rotated.
 6. The agent is locked; `discloak unlock` again with the new password.
 
 What a leaked old password can still open: the discs (and their `_catalog` backups) staged *before* the rotation,
-nothing after it. A burned disc can only be moved to the new key by `restage` + burning it again.
+nothing after it. (Sessions appended to such discs by a version before 0.15.0 still used the old key, also after the
+rotation.) A burned disc can only be moved to the new key by `restage` without `--from` + burning it again: that rebuilds
+every pack from the source files. Packs taken over with `--from` keep the old key, and `restage` says how many do.
 
 ## Good practice
 

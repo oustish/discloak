@@ -42,9 +42,7 @@ public sealed class AppendTarget
         string? mount = c.Opt.Get("mount") is { } mountText ? Path.GetFullPath(mountText) : null;
         if (mount != null)
         {
-            DiscInfo? info;
-            try { info = JsonStore.ReadObject<DiscInfo>(Path.Combine(mount, DiscFiles.InfoName)); }
-            catch (JsonException) { info = null; }
+            var info = DiscFiles.ReadInfo(mount);
             if (info == null || !info.Label.Equals(disc.Label, StringComparison.OrdinalIgnoreCase))
                 throw new UserException($"The disc in {mount} is " + (info == null ? "not a discloak disc (no readable disc.json)" : info.Label) +
                                         $", not {disc.Label}.");

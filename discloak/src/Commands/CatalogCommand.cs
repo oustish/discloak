@@ -378,16 +378,20 @@ public sealed class CatalogCommand : ICommand
         return names;
     }
 
-    /// <summary>A backed-up file checked against its repair data (noCache: read from the disc itself, see UncachedFile).</summary>
-    internal static (RsStatus Status, byte[] Data, byte[]? Parity, int BadData, int BadParity) Load(string dir, string name, bool noCache = false)
+    /// <summary>
+    /// A backed-up file checked against its repair data (noCache: read from the disc itself, see UncachedFile), which lies next
+    /// to it or in repairDir.
+    /// </summary>
+    internal static (RsStatus Status, byte[] Data, byte[]? Parity, int BadData, int BadParity) Load(string dir, string name, bool noCache = false, string? repairDir = null)
     {
+        repairDir ??= dir;
         RepairMeta? meta;
-        string metaPath = Path.Combine(dir, name + ".repair.json");
+        string metaPath = Path.Combine(repairDir, name + ".repair.json");
         try { meta = File.Exists(metaPath) ? JsonStore.ParseObject<RepairMeta>(DiscRead.AllBytes(metaPath, noCache), name + ".repair.json") : null; }
         catch (Exception ex) when (ex is IOException or JsonException) { throw new UserException($"Unreadable repair file for {name} ({ex.Message})."); }
         if (meta == null) throw new UserException($"Unreadable repair file for {name}.");
         int block = Math.Max(UncachedFile.Alignment, meta.BlockSize);   // the repair blocks: whole multiples of 4 KiB
-        return Rs.Check(meta, ReadBlocks(Path.Combine(dir, name), block, noCache), ReadBlocks(Path.Combine(dir, name + ".par"), block, noCache));
+        return Rs.Check(meta, ReadBlocks(Path.Combine(dir, name), block, noCache), ReadBlocks(Path.Combine(repairDir, name + ".par"), block, noCache));
     }
 
     /// <summary>

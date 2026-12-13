@@ -58,7 +58,8 @@ A burned disc that is not finalized can take more data in further *sessions* ([A
 (compressed, if set) - a small file needs no sectors or file system entries of its own. Each file also has a line in
 the disc's encrypted manifest (its path and hashes, roughly 300-500 bytes). The packs themselves cost almost nothing
 (4 KB each, for their sectors, entries and hash line); a disc's room is its usable space less one pack (the last pack
-is filled up with zeros) and one more 64 MiB for the manifest (padded the same way). `plan`, `stage` and `--append`
+is filled up with zeros) and one more 64 MiB for the manifest (padded the same way), and about 17 MB
+for the repair data of the disc's own files (`_repair\`). `plan`, `stage` and `--append`
 count all of it.
 
 <a id="packing"></a>**Packing** - how the pending files are laid onto the blank discs (the setting `packing`, or
@@ -96,6 +97,8 @@ the medium (a few MB, depending on the burning program): a reserve 200 MB larger
 - The optional **recovery key** is a second way to unlock it, for a lost password.
 - Every encrypted disc carries the `discloak.key` of its day. A disc can be read with the catalog, or on its own
   with the password it was staged with. Its `README.txt` describes the formats so it could even be read without discloak.
+- The manifest, `discloak.key` and `disc.json` have repair data on the disc (`_repair\`), since without the catalog they are
+  what makes it readable. The packs have none: for them, keep [copies](Guide-Copies.md).
 - **Key rotation** starts a new master key for everything new and keeps the old ones in a *key ring*, so older discs
   stay readable ([Security](Guide-Security.md#rotating-the-master-key)).
 
