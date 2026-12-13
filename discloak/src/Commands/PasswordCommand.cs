@@ -7,6 +7,7 @@ public sealed class PasswordCommand : ICommand
     public string Summary => "Change the catalog's password (also with the recovery key), optionally with a new master key; check a password";
     public string Usage => "password change [--rotate-key] [--recovery] [--new-password-env VAR] [--kdf-memory <size>] [--kdf-passes N] | password check [<folder>] [--recovery]";
     public bool NeedsCatalog => false;   // unlocks discloak.key itself (with the password or the recovery key)
+    public bool LocksCatalogFor(Options opt) => SubCommand.Is(opt, "", "change");
     public string Details => """
         password change: asks for the current password (or with --recovery the recovery key: DISCLOAK_RECOVERY_KEY, or typed),
         then the new one twice (or from the variable named by --new-password-env, default DISCLOAK_NEW_PASSWORD). Only
@@ -39,6 +40,7 @@ public sealed class PasswordCommand : ICommand
         if (c.Args.Count != 1 || !c.Args[0].Equals("change", StringComparison.OrdinalIgnoreCase))
             throw new UserException("Usage: " + Usage);
         string dir = c.Cat.Dir;
+        if (Catalog.Detect(dir) == CatalogKind.KeyMissing) throw CatalogSetup.KeyMissing(dir);
         var file = KeyFile.ReadFrom(dir) ?? throw new UserException($"No encrypted catalog in {dir}.");
         using var keys = c.Opt.Has("recovery") ? CatalogSetup.UnlockWithRecoveryKey(file) : CatalogSetup.Unlock(dir, c.Opt);
         Mirror.RequireInSync(dir, keys);   // discloak.key must reach the mirror too

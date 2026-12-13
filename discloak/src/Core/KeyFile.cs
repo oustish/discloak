@@ -120,7 +120,7 @@ public sealed class KeyFile
             File.Delete(tmp);
             throw new IOException($"The new {FileName} did not read back correctly; nothing was changed.");
         }
-        File.Move(tmp, path, overwrite: true);
+        Durable.Replace(tmp, path);   // WriteObject has put it on the disk
         string legacy = System.IO.Path.Combine(dir, LegacyFileName);
         if (File.Exists(legacy)) File.Delete(legacy);
     }

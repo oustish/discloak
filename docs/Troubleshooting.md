@@ -18,6 +18,10 @@
 | Message | What to do |
 |---|---|
 | `No catalog in … Create one with: discloak init` | Wrong folder? Pass `--catalog <dir>`. Otherwise `discloak init`. |
+| `The catalog in … has lost its discloak.key` | The catalog files are there, but not the key that opens them. Do not start a new catalog there. Put the key back: from the mirror (`discloak catalog mirror restore`), or `discloak init --key-from <disc or catalog backup>`, which checks that it is the right one and changes nothing else. See [The key file is lost](Guide-Disaster-Recovery.md#the-key-file-is-lost). |
+| `The catalog in … is being changed by another command: 'scan' (process …)` | One command at a time changes a catalog. Wait for the one named, then run yours again. Commands that only read (`status`, `find`, `discs`, `plan`, `restore`) and `verify` run meanwhile. |
+| `The catalog in … was changed while this command ran` | Its files were replaced from outside (copied by hand, or by an older Discloak, which takes no lock). Nothing was saved over them: run the command again. |
+| `Waiting to record this in the catalog` / `NOT RECORDED in the catalog` (`verify`) | verify has read the disc, and another command is changing the catalog: it waits for it (Ctrl+C: gives up recording). Not recorded: the reason is named; run verify again. |
 | `The catalog is encrypted: set the environment variable DISCLOAK_PASSWORD, or run this in an interactive terminal.` | The command runs with redirected input (a script, a pipe). Set `DISCLOAK_PASSWORD`, `discloak unlock` first, or run it in a terminal. |
 | `The password in DISCLOAK_PASSWORD does not open the catalog …` | The variable holds an old or wrong password. |
 | `Wrong password (3 attempts).` | `discloak password check` tells when the password was set, to find the right entry; see [Forgotten password](Guide-Disaster-Recovery.md#forgotten-password). |
@@ -31,6 +35,7 @@
 | `No blank discs are registered.` | `discloak blanks add …` |
 | `Nothing staged: no blank disc would be full enough (see --min-fill).` | Lower or drop `--min-fill`, or wait for more data. |
 | `Nothing staged: the pending files do not fit on any registered blank disc` | A file is larger than every disc: `--split`, or larger blanks. |
+| `Nothing staged: only N empty file(s) to store here.` | Empty files alone are not worth a disc: they go onto the next one that has data. |
 | `changed since last scan - not staged. Re-run 'scan'.` | The source changed after the scan. `discloak scan`, then stage again. |
 | `WARNING: … folder is … more than the disc holds` | Raise the reserve (`discloak blanks reserve …`), `discard` the disc, stage again. |
 | `Folder already exists: …` | A staging folder of that label is still there. Delete or move it. |
@@ -68,7 +73,8 @@ names, sizes or number of the files: they are in equal, encrypted packs, and eve
 files in the whole catalog.
 
 **What if I lose `discloak.key`?**
-It is in every catalog backup and on every encrypted disc. Restore a backup, or `init --key-from <disc>`.
+It is in every catalog backup, in the mirror and on every encrypted disc. Put it back with `init --key-from <disc or
+backup>`: see [The key file is lost](Guide-Disaster-Recovery.md#the-key-file-is-lost).
 
 **Is the password stored anywhere?**
 No. Only `discloak.key`, which holds the master key encrypted with a key derived from the password. With `unlock`, the
@@ -115,6 +121,11 @@ Eject and insert the disc again, or run `verify … --no-cache`, which reads eve
 **Can I use DVDs, other discs, or folders on hard disks?**
 Yes. Register blanks with their size; `verify`, `restore` and `scandisc` work on any folder laid out like a disc.
 Discs written without discloak cannot be brought into a catalog.
+
+**Can I run two commands at once?**
+One that changes the catalog and any number that only read it, yes. A second one that changes it (`scan`, `stage`,
+`burned`, `settings set` …) is refused while the first runs. `verify` reads a disc for hours without getting in the
+way of anything: you can stage the next disc meanwhile.
 
 **Can two computers share one catalog?**
 Not at the same time. Keep the catalog on one machine (or move it between machines, never using two copies in

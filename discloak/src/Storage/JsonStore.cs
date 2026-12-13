@@ -18,7 +18,7 @@ public static class JsonStore
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
         string tmp = path + ".tmp";
         File.WriteAllLines(tmp, items.Select(i => JsonSerializer.Serialize(i, Compact)));
-        File.Move(tmp, path, overwrite: true);
+        Durable.Replace(tmp, path);
     }
 
     /// <summary>The same JSON lines WriteLines would write, as UTF-8 bytes (for content that is encrypted before it is stored).</summary>
@@ -122,9 +122,7 @@ public static class JsonStore
     public static void WriteObject<T>(string path, T value)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
-        string tmp = path + ".tmp";
-        File.WriteAllText(tmp, JsonSerializer.Serialize(value, Pretty));
-        File.Move(tmp, path, overwrite: true);
+        Durable.WriteAllBytes(path, ObjectToBytes(value));   // on the disk before it takes its name
     }
 
     /// <summary>Plain write without the temp file - for removable media where renaming may not be possible.</summary>

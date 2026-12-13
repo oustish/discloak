@@ -48,10 +48,13 @@ public static class Program
         }
 
         string dir = Path.GetFullPath(opt.GetOr("catalog", "catalog"));
-        var cat = spec.NeedsCatalogFor(opt) ? OpenCatalog(dir, spec.Name, opt, spec.NeedsFilesFor(opt)) : Catalog.CreateEmpty(dir, spec.Name);
-
+        // one command at a time changes the catalog - also one that only reads, if a migration has to be done first
+        bool needsCatalog = spec.NeedsCatalogFor(opt);
+        using var changing = (needsCatalog ? Directory.Exists(dir) && (spec.LocksCatalogFor(opt) || CatalogSetup.NeedsMigration(dir)) : spec.LocksCatalogFor(opt))
+            ? CatalogLock.Take(dir, spec.Name) : null;
         // the mirror: before anything changes, it has to be there and hold exactly what the catalog holds
-        var mirror = cat.Keys != null ? Mirror.Check(dir, cat.Keys) : new Mirror.Report(Mirror.State.None, null, "");
+        var (cat, mirror) = needsCatalog ? OpenCatalog(dir, spec.Name, opt, spec.NeedsFilesFor(opt), locked: changing != null)
+                                         : (Catalog.CreateEmpty(dir, spec.Name), new Mirror.Report(Mirror.State.None, null, ""));
         if (cat.Integrity.State == IntegrityState.Broken && !spec.AllowBrokenCatalog)
         {
             Console.Error.WriteLine($"The catalog in {dir} failed its integrity check, so no work is done:");
@@ -85,7 +88,7 @@ public static class Program
     }
 
     /// <summary>Unlocks and loads the catalog in dir; a plaintext catalog is encrypted first (after confirmation).</summary>
-    static Catalog OpenCatalog(string dir, string command, Options opt, bool files)
+    static (Catalog, Mirror.Report) OpenCatalog(string dir, string command, Options opt, bool files, bool locked)
     {
         CatalogSetup.RecoverInterruptedMigration(dir);
         KeyRing key;
@@ -93,6 +96,8 @@ public static class Program
         {
             case CatalogKind.None:
                 throw new UserException($"No catalog in {dir}. Create one with:  discloak init" + (opt.Has("catalog") ? $" --catalog \"{dir}\"" : ""));
+            case CatalogKind.KeyMissing:
+                throw CatalogSetup.KeyMissing(dir);
             case CatalogKind.Plain:
                 Console.Error.WriteLine($"The catalog in {dir} is not encrypted. discloak keeps every catalog encrypted now; this is done once.");
                 if (!Ui.Confirm(opt, "Encrypt it now?")) throw new UserException("The catalog was left as it is; nothing was done.");
@@ -103,6 +108,20 @@ public static class Program
                 if (CatalogSetup.HasPlaintextLeftovers(dir)) CatalogSetup.FinishMigration(dir, key);
                 break;
         }
-        return Catalog.Load(dir, command, key, files: files);
+        for (int attempt = 0; ; attempt++)
+        {
+            bool busy = !locked && CatalogLock.IsHeld(dir);
+            try
+            {
+                var cat = Catalog.Load(dir, command, key, files: files);
+                var mirror = Mirror.Check(dir, key);
+                // without the lock, another command may have been saving just now: half of the old files and half of the
+                // new ones look like damage. Read it again before saying so.
+                bool good = cat.Integrity.State != IntegrityState.Broken && mirror.State is not (Mirror.State.Differs or Mirror.State.Broken);
+                if (good || locked || attempt >= (busy || CatalogLock.IsHeld(dir) ? 40 : 1)) return (cat, mirror);
+            }
+            catch (IOException) when (!locked && attempt < 40) { }   // a file was being replaced
+            Thread.Sleep(250);
+        }
     }
 }

@@ -24,6 +24,7 @@ public sealed class UnlockCommand : ICommand
         """;
 
     public bool NeedsCatalogFor(Options opt) => !opt.Has("status");
+    public bool LocksCatalogFor(Options opt) => false;
 
     public int Run(Ctx c)
     {

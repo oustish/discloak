@@ -16,6 +16,9 @@
 Sizes accept bytes or units: `25GB` (10^9), `90GiB` (2^30), `500MB`, `1.5TB`. Durations: `90s`, `30m`, `8h`, `1h30m`, `2d`.
 Exit codes: see [Troubleshooting](Troubleshooting.md#exit-codes).
 
+One command at a time changes a catalog: a second one is refused and names the one that is running. Commands that only read
+run any time.
+
 Contents: [Indexing and planning](#indexing-and-planning) · [Making discs](#making-discs) ·
 [Existing discs](#existing-discs) · [Looking things up](#looking-things-up) · [Recovery](#recovery) ·
 [The catalog itself](#the-catalog-itself)
@@ -35,7 +38,7 @@ discloak init --key-from <disc or folder> [--recovery]
 | `--recovery-key` | also create a recovery key (shown once) |
 | `--kdf-memory`, `--kdf-passes` | Argon2id settings; by default measured so unlocking takes ~2 s (below 256 MiB: warning) |
 | `--force` | encrypt an old plaintext catalog even if it fails its own integrity check |
-| `--key-from <path>` | a new, empty catalog with the master key(s) from `discloak.key` in that folder (a disc, a catalog backup) |
+| `--key-from <path>` | a new, empty catalog with the master key(s) from `discloak.key` in that folder (a disc, a catalog backup). On a folder whose catalog has lost its `discloak.key`: puts the key back, if it is the right one, and changes nothing else ([The key file is lost](Guide-Disaster-Recovery.md#the-key-file-is-lost)) |
 | `--recovery` | with `--key-from`: unlock it with the recovery key instead of the password |
 
 ### scan
@@ -218,6 +221,9 @@ Before the packs, the disc's other files are checked, a line each:
 | `README.txt` | readable |
 | `_program\` | every file readable, the source zip opens, `discloak.exe` present (its version is shown) |
 | `_catalog\` | every file against its repair data (as `catalog backup verify` does; a damaged spot that cannot be read counts as damaged and is repairable like any other) |
+
+While it reads, other commands can change the catalog (stage the next disc, say). verify records what it found at the
+end, in the catalog as it is then; if another command is changing it at that moment, verify waits for that one.
 
 A disc staged before the catalog kept the manifests' hashes (before 2026-11-03) has none in the catalog: a plain verify then
 only reads its manifests; its first `--deep` verify that finds them intact records them.
