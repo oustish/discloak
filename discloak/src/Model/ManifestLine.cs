@@ -12,6 +12,7 @@ public record ManifestLine(string Source, long At, long Size, long PlainSize, st
                            long? FileSize = null, string? FileSha256 = null, string? Codec = null)
 {
     public bool IsPart => Part is > 0 && Parts is > 0 && Offset != null && FileSize != null && FileSha256 != null;
+    [JsonIgnore] public Place Place => Place.Of(At, Size);
 
     public static ManifestLine For(BackupRef b, FileRecord f) =>
         new($"{f.RootName}/{f.RelPath}", b.At, b.StoredSize, b.Length, b.ContentSha256,

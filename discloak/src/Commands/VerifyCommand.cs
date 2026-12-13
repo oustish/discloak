@@ -7,6 +7,7 @@ public sealed class VerifyCommand : ICommand
     public string Summary => "Re-read a disc and compare it with the catalog";
     public string Usage => "verify [<label>] <mountedDiscPath> [--deep] [--packs 312,680-690] [--files <text>] [--no-cache] [--retries N] [--mark-burned] [--as-disc]";
     public bool Interruptible => true;
+    public bool LocksCatalogFor(Options opt) => false;   // reading a disc takes hours: only recording what it found takes the lock
     public string Details => """
         Reads a disc back and compares it with the catalog. Every pack's SHA-256 is compared with the catalog - nothing is
         decrypted, so no password is needed. --deep also decrypts every pack (each 1 MiB chunk is authenticated) and checks
@@ -37,6 +38,8 @@ public sealed class VerifyCommand : ICommand
             of just those is enough), or --deep checks the whole file intact. Damage --deep finds in packs that read back
             exactly as staged was already in what was staged: only --deep clears it.
           - copies recorded by 'scandisc' stop being 'unverified' once their packs check out.
+        Other commands can change the catalog while verify reads (stage the next disc, say). It records what it found at the
+        end, in the catalog as it is then; if another command is changing it at that moment, verify waits for it.
 
         What to do about damage (verify says it too): a disc not marked as burned yet and not finalized can get its damaged
         packs burned again from the staging folder, as a new session; otherwise restore the files from another copy, or
@@ -100,8 +103,8 @@ public sealed class VerifyCommand : ICommand
         if (filesText != null)   // --files: the packs of the matching files' copies on this disc
         {
             var places = c.Cat.Files.Where(f => Archive.Matches(f, filesText))
-                .SelectMany(f => f.Backups.Where(b => b.Disc == disc.Label)).Select(b => b.At).ToHashSet();
-            var hits = copies.Where(x => places.Contains(x.Copy.At)).ToList();
+                .SelectMany(f => f.Backups.Where(b => b.Disc == disc.Label)).Select(b => b.Place).ToHashSet();
+            var hits = copies.Where(x => places.Contains(x.Copy.Place)).ToList();
             if (hits.Count == 0) throw new UserException($"No file matching '{filesText}' has a copy on {disc.Label} ('find {filesText}' shows where they are).");
             var filePacks = hits.SelectMany(x => PacksOf(x.Copy)).Where(p => p <= (deep ? discPacks : disc.Packs.Count)).ToList();
             if (filePacks.Count == 0) throw new UserException($"The files matching '{filesText}' have no data on {disc.Label} (empty files).");
@@ -127,7 +130,8 @@ public sealed class VerifyCommand : ICommand
         if (filesText != null) Console.WriteLine($"  --files {filesText}: {matched:N0} file(s) on this disc");
         if (only != null) Console.WriteLine($"  only pack(s) {Ranges(only)}, {toCheck.Count:N0} file(s) with data in them");
         if (noCache) Console.WriteLine("  --no-cache: every byte is read from the disc itself, none from what Windows keeps in memory");
-        var (fileProblems, recorded) = CheckDiscFiles(c, disc, mount, deep, noCache, copies, record: onDisc);
+        var (fileProblems, manifestHashes) = CheckDiscFiles(c, disc, mount, deep, noCache, copies);
+        if (!onDisc) manifestHashes = null;
 
         // progress: the packs are read in order, all of the same size
         var meter = new ProgressMeter((long)packs * DiscFormat.PackFileSize);
@@ -165,9 +169,9 @@ public sealed class VerifyCommand : ICommand
 
         int badFiles = 0, partly = 0;
         var damagedFiles = new List<string>();
-        var damageAt = new Dictionary<long, Damage>();   // copies (by place) found damaged: why, and which packs
-        var intactAt = new HashSet<long>();              // copies checked intact as a whole by --deep
-        var deepDamage = new List<(long At, string Why, int[] Packs)>();   // --deep: judged once every pack is read
+        var damageAt = new Dictionary<Place, Damage>();   // copies (by place) found damaged: why, and which packs
+        var intactAt = new HashSet<Place>();              // copies checked intact as a whole by --deep
+        var deepDamage = new List<(Place At, string Why, int[] Packs)>();   // --deep: judged once every pack is read
         if (!deep)
         {
             int first = 0;   // the first copy that does not end before the pack being read
@@ -233,10 +237,10 @@ public sealed class VerifyCommand : ICommand
                     {
                         badFiles++;
                         damagedFiles.Add($"{what}  ({damage})");
-                        deepDamage.Add((copy.At, damage, whole ? Enumerable.Range(firstPack, lastPack - firstPack + 1).ToArray()
+                        deepDamage.Add((copy.Place, damage, whole ? Enumerable.Range(firstPack, lastPack - firstPack + 1).ToArray()
                                                                : only!.GetViewBetween(firstPack, lastPack).ToArray()));
                     }
-                    else if (whole) intactAt.Add(copy.At);
+                    else if (whole) intactAt.Add(copy.Place);
                     meter.WriteLine(damage == null ? $"  OK       {what}" : $"  DAMAGED  {what}: {damage}");
                 }
                 reading = "packs that hold no file (padding)";
@@ -256,7 +260,7 @@ public sealed class VerifyCommand : ICommand
                 var inBad = PacksOf(copy).Where(badPacks.ContainsKey).ToList();
                 if (inBad.Count == 0) continue;
                 damagedFiles.Add(Describe(file, copy));
-                damageAt[copy.At] = new Damage(badPacks[inBad[0]], inBad, AsStaged: false);
+                damageAt[copy.Place] = new Damage(badPacks[inBad[0]], inBad, AsStaged: false);
             }
         // --deep: a file whose packs all read back exactly as staged, and that still failed, was damaged when it was
         // staged - reading its packs again cannot clear that; otherwise the packs that did not read back as staged
@@ -299,34 +303,85 @@ public sealed class VerifyCommand : ICommand
             Advise(disc, mount, badPacks.Keys.Where(p => !asStaged.Contains(p)), damageAt.Values.Any(d => d.AsStaged));
         else if (damageAt.Values.Any(d => d.AsStaged) && !Interrupt.Requested) Advise(disc, mount, [], asStagedFound: true);
 
-        // copies taken from the disc's manifest (scandisc) are verified once their packs check out
-        bool changed = recorded | (onDisc && RecordDamage(c, disc, damageAt, intactAt, okPacks));
-        if (!onDisc) Console.WriteLine("Nothing was recorded in the catalog: this is a folder, not the disc.");
         bool clean = only == null && complete && badPacks.Count == 0 && (deep ? badFiles == 0 : unknown == 0);
-        if (clean && onDisc)
-            foreach (var b in c.Cat.Files.SelectMany(f => f.Backups).Where(b => b.Disc == disc.Label && b.Unverified))
+        bool mark = markBurned && clean && fileProblems == 0, notRecorded = false;
+        if (markBurned && !mark)
+            Console.WriteLine($"Not marked as burned (--mark-burned): {(Interrupt.Requested ? "the check was stopped" : "not everything checked out")}.");
+        if (!onDisc) Console.WriteLine("Nothing was recorded in the catalog: this is a folder, not the disc.");
+        else if (mark || manifestHashes != null || damageAt.Count > 0 || copies.Any(x => x.Copy.IsDamaged || clean && x.Copy.Unverified))
+            notRecorded = !Record(c, disc, r =>
             {
-                b.Unverified = false;
-                changed = true;
-            }
-        if (markBurned)
-        {
-            if (!clean || fileProblems > 0)
-                Console.WriteLine($"Not marked as burned (--mark-burned): {(Interrupt.Requested ? "the check was stopped" : "not everything checked out")}.");
-            else
-            {
-                var (marked, message) = BurnedCommand.Mark(c, disc, DateTime.UtcNow);
-                changed |= marked;
-                Console.WriteLine(message);
-            }
-        }
-        if (changed) c.Cat.Save();   // a plain re-check changes nothing and should not use up a history slot
+                var target = r.Arc.FindDisc(disc.Label);
+                bool changed = RecordDamage(r, target, damageAt, intactAt, okPacks);
+                if (manifestHashes != null)
+                {
+                    target.Manifests = manifestHashes;
+                    changed = true;
+                    Console.WriteLine("The manifests: their SHA-256 is now in the catalog (a plain verify checks them too).");
+                }
+                if (clean)   // copies taken from the disc's manifest (scandisc) are verified once their packs check out
+                    foreach (var b in r.Cat.Files.SelectMany(f => f.Backups).Where(b => b.Disc == target.Label && b.Unverified))
+                    {
+                        b.Unverified = false;
+                        changed = true;
+                    }
+                if (mark)
+                {
+                    var (marked, message) = BurnedCommand.Mark(r, target, DateTime.UtcNow);
+                    changed |= marked;
+                    Console.WriteLine(message);
+                }
+                return changed;   // a plain re-check changes nothing and should not use up a history slot
+            });
         if (Interrupt.Requested)
         {
             Console.WriteLine($"Stopped by Ctrl+C: {packs - readPacks:N0} of {packs:N0} pack(s) were not checked.");
             return Interrupt.ExitCode;
         }
-        return badPacks.Count + badFiles + fileProblems == 0 ? 0 : 3;
+        return badPacks.Count + badFiles + fileProblems > 0 ? 3 : notRecorded ? 1 : 0;
+    }
+
+    /// <summary>
+    /// Records what was found (record: returns whether it changed anything) in the catalog as it is now: verify reads a
+    /// disc for hours without keeping other commands from changing the catalog, so it may be another save than the one it
+    /// started with. False (and why is printed): nothing could be recorded.
+    /// </summary>
+    static bool Record(Ctx c, DiscRecord disc, Func<Ctx, bool> record)
+    {
+        bool NotRecorded(string why)
+        {
+            Console.WriteLine($"\nNOT RECORDED in the catalog: {why}. Run verify again to record what it finds.");
+            return false;
+        }
+
+        string dir = c.Cat.Dir;
+        CatalogLock? held = CatalogLock.TryTake(dir, "verify");
+        if (held == null) Console.WriteLine($"\nWaiting to record this in the catalog: it is being changed by {CatalogLock.Holder(dir) ?? "another command"} (Ctrl+C: do not record it).");
+        bool stopped = Interrupt.Requested;   // stopped before: no long wait then
+        for (int i = 0; held == null && (stopped ? i < 10 : !Interrupt.Requested); i++)
+        {
+            Thread.Sleep(500);
+            held = CatalogLock.TryTake(dir, "verify");
+        }
+        if (held == null) return NotRecorded("another command was changing it");
+
+        using (held)
+        {
+            var now = c;
+            if (Catalog.SavesOf(dir) != c.Cat.Generation)
+            {
+                now = new Ctx(Catalog.Load(dir, "verify", c.Keys), c.Opt);
+                if (now.Cat.Integrity.State != IntegrityState.Ok)
+                    return NotRecorded("it changed while the disc was read, and cannot be opened as it is now (" + string.Join("; ", now.Cat.Integrity.Problems) + ")");
+                var same = now.Cat.Discs.FirstOrDefault(d => d.Label == disc.Label);
+                if (same == null || same.RestagedUtc != disc.RestagedUtc || same.Sessions != disc.Sessions || !same.Packs.SequenceEqual(disc.Packs, StringComparer.OrdinalIgnoreCase))
+                    return NotRecorded($"{disc.Label} itself was changed there while the disc was read ({same?.State ?? "gone"})");
+            }
+            var mirror = Mirror.Check(dir, now.Keys);
+            if (!mirror.Ok) return NotRecorded(mirror.Message);
+            if (record(now)) now.Cat.Save();
+            return true;
+        }
     }
 
     /// <summary>What a copy found damaged is recorded with: why, the packs to read again, damage already in what was staged.</summary>
@@ -401,24 +456,24 @@ public sealed class VerifyCommand : ICommand
     /// wearing disc. Aliases (other files with the same stored copy) share its place, and its mark. Returns whether
     /// anything changed.
     /// </summary>
-    static bool RecordDamage(Ctx c, DiscRecord disc, Dictionary<long, Damage> damageAt, HashSet<long> intactAt, HashSet<int> okPacks)
+    static bool RecordDamage(Ctx c, DiscRecord disc, Dictionary<Place, Damage> damageAt, HashSet<Place> intactAt, HashSet<int> okPacks)
     {
         var now = DateTime.UtcNow;
-        var marked = new HashSet<long>();
+        var marked = new HashSet<Place>();
         var cleared = new List<string>();
-        var keptAsStaged = new HashSet<long>();
+        var keptAsStaged = new HashSet<Place>();
         bool changed = false;
         foreach (var f in c.Cat.Files)
             foreach (var b in f.Backups.Where(b => b.Disc == disc.Label))
             {
-                if (damageAt.TryGetValue(b.At, out var found))
+                if (damageAt.TryGetValue(b.Place, out var found))
                 {
-                    if (!b.IsDamaged) { b.DamagedUtc = now; marked.Add(b.At); }
+                    if (!b.IsDamaged) { b.DamagedUtc = now; marked.Add(b.Place); }
                     // damage already in what was staged stays known as such; packs found right this time drop out
                     bool asStaged = b.DamagedAsStaged || found.AsStaged;
                     var packs = asStaged && !b.DamagedAsStaged ? found.Packs
                         : (b.DamagedPacks ?? []).Where(p => !okPacks.Contains(p)).Union(found.Packs).Order().ToList();
-                    changed |= b.Damage != found.Why || b.DamagedAsStaged != asStaged || !(b.DamagedPacks ?? []).SequenceEqual(packs) || marked.Contains(b.At);
+                    changed |= b.Damage != found.Why || b.DamagedAsStaged != asStaged || !(b.DamagedPacks ?? []).SequenceEqual(packs) || marked.Contains(b.Place);
                     (b.Damage, b.DamagedAsStaged, b.DamagedPacks) = (found.Why, asStaged, packs);
                 }
                 else if (b.IsDamaged && Intact(b))
@@ -427,14 +482,14 @@ public sealed class VerifyCommand : ICommand
                     (b.DamagedUtc, b.Damage, b.DamagedPacks, b.DamagedAsStaged) = (null, null, null, false);
                     changed = true;
                 }
-                else if (b.IsDamaged && b.DamagedAsStaged && PacksOf(b).All(okPacks.Contains)) keptAsStaged.Add(b.At);
+                else if (b.IsDamaged && b.DamagedAsStaged && PacksOf(b).All(okPacks.Contains)) keptAsStaged.Add(b.Place);
             }
 
         // a mark goes when --deep checked the whole copy intact, or (damage from reading, not from staging) when the
         // packs that read back wrong read back as the catalog has them; a mark from before 0.12.0 names no packs: all
         // of the copy's packs then
         bool Intact(BackupRef b) =>
-            intactAt.Contains(b.At) ||
+            intactAt.Contains(b.Place) ||
             !b.DamagedAsStaged && (b.DamagedPacks is { Count: > 0 } packs ? packs : PacksOf(b)).All(okPacks.Contains) && PacksOf(b).Any();
         if (damageAt.Count > 0)
             Console.WriteLine(marked.Count > 0
@@ -491,11 +546,11 @@ public sealed class VerifyCommand : ICommand
 
     /// <summary>
     /// The disc's files besides its packs, a line each: disc.json, packs.sha256, the manifests, discloak.key, README.txt
-    /// and the catalog backup in _catalog. Returns how many have a problem, and whether the manifests' hashes were
-    /// recorded (--deep, for a disc staged before the catalog kept them). They are small: this takes seconds.
+    /// and the catalog backup in _catalog. Returns how many have a problem, and the manifests' hashes if the catalog does
+    /// not have them yet (--deep, for a disc staged before it kept them). They are small: this takes seconds.
     /// </summary>
-    static (int Problems, bool Recorded) CheckDiscFiles(Ctx c, DiscRecord disc, string mount, bool deep, bool noCache,
-                                                        List<(FileRecord File, BackupRef Copy)> copies, bool record)
+    static (int Problems, List<string>? ManifestHashes) CheckDiscFiles(Ctx c, DiscRecord disc, string mount, bool deep, bool noCache,
+                                                        List<(FileRecord File, BackupRef Copy)> copies)
     {
         byte[]? Read(string path) => File.Exists(path) ? DiscRead.AllBytes(path, noCache) : null;   // null: missing
         int problems = 0;
@@ -582,11 +637,11 @@ public sealed class VerifyCommand : ICommand
             catch (IOException ex) { allIntact = false; Report(name, $"cannot be read ({ex.Message})"); }
             catch (InvalidDataException ex) { allIntact = false; Report(name, $"does not decrypt ({ex.Message})"); }
         }
-        bool recorded = false;
+        List<string>? toRecord = null;
         if (deep && allIntact && sessions.Count > 0)
         {
-            var onDisc = DiscFiles.Merge(sessions).ToDictionary(l => l.At);
-            var inCatalog = copies.ToDictionary(x => x.Copy.At, x => x.Copy);
+            var onDisc = DiscFiles.Merge(sessions).ToDictionary(l => l.Place);
+            var inCatalog = copies.ToDictionary(x => x.Copy.Place, x => x.Copy);
             int onlyDisc = onDisc.Keys.Count(at => !inCatalog.ContainsKey(at)), onlyCatalog = inCatalog.Keys.Count(at => !onDisc.ContainsKey(at));
             int differ = onDisc.Count(kv => inCatalog.TryGetValue(kv.Key, out var copy) && !Same(kv.Value, copy));
             var what = new List<string>();
@@ -596,12 +651,10 @@ public sealed class VerifyCommand : ICommand
             Report("the manifests", what.Count == 0 ? null : "list " + string.Join(", ", what),
                    $" list the {onDisc.Count:N0} file(s) the catalog has on this disc");
             // a disc staged before the catalog kept the manifests' hashes: from now on a plain verify checks them
-            if (record && what.Count == 0 && Enumerable.Range(1, disc.Sessions).All(hashes.ContainsKey) &&
+            if (what.Count == 0 && Enumerable.Range(1, disc.Sessions).All(hashes.ContainsKey) &&
                 !Enumerable.Range(1, disc.Sessions).All(s => s <= disc.Manifests.Count && disc.Manifests[s - 1].Length > 0))
             {
-                disc.Manifests = Enumerable.Range(1, disc.Sessions).Select(s => hashes[s]).ToList();
-                recorded = true;
-                Console.WriteLine("           (their SHA-256 is now in the catalog: a plain verify checks them too)");
+                toRecord = Enumerable.Range(1, disc.Sessions).Select(s => hashes[s]).ToList();
             }
         }
 
@@ -678,7 +731,7 @@ public sealed class VerifyCommand : ICommand
             }
             catch (UserException ex) { Report(DiscFiles.CatalogBackupName, ex.Message); }
         }
-        return (problems, recorded);
+        return (problems, toRecord);
     }
 
     /// <summary>A manifest line that describes the catalog's copy.</summary>

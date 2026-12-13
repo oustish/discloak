@@ -6,6 +6,7 @@
 |---|---|
 | A command says the catalog failed its integrity check | [The catalog is damaged](#the-catalog-is-damaged-or-fails-its-check) |
 | The catalog folder is gone (disk died, deleted) | [The catalog is lost](#the-catalog-is-lost) |
+| A command says the catalog has lost its `discloak.key` | [The key file is lost](#the-key-file-is-lost) |
 | You forgot the password | [Forgotten password](#forgotten-password) |
 | A disc fails `verify`, cannot be read, or is lost | [A disc is damaged or lost](#a-disc-is-damaged-or-lost) |
 | A catalog backup is damaged | [A catalog backup is damaged](#a-catalog-backup-is-damaged) |
@@ -46,6 +47,20 @@ Every command checks the catalog first and refuses to work on a damaged one (exi
      ```
      discloak catalog accept
      ```
+
+## The key file is lost
+
+`The catalog in … has lost its discloak.key`: the catalog's files are there, but the file that opens them is not. Do not
+start a new catalog in that folder (Discloak refuses to), just put the key back:
+
+- from the [mirror](Guide-Mirror.md): `discloak catalog mirror restore`
+- from a disc or a catalog backup:
+  ```
+  discloak init --key-from G:\ --catalog <the catalog folder>
+  ```
+  It asks for the password that key file was written with (`--recovery`: the recovery key), checks that it holds the key
+  the catalog is encrypted with, and changes nothing else. Use the newest disc: after a key rotation, older discs do not
+  have the newer key.
 
 ## The catalog is lost
 

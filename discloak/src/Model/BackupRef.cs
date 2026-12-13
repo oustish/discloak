@@ -49,6 +49,7 @@ public class BackupRef
     [JsonIgnore] public bool IsPart => Parts > 0;
     [JsonIgnore] public string ContentSha256 => PartSha256 ?? Sha256;   // plaintext hash of what the stored copy holds
     [JsonIgnore] public long End => At + StoredSize;
+    [JsonIgnore] public Place Place => Place.Of(At, StoredSize);   // what tells the copies on a disc apart (not At alone)
 
     public BackupRef AsAlias()
     {

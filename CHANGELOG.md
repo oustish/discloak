@@ -4,6 +4,34 @@ What changed in each version of Discloak, called **bdxl** before 0.8.0 (the entr
 name). Versions are `major.minor.patch`; see [CONTRIBUTING.md](CONTRIBUTING.md#versions) for what raises which part.
 `discloak version` shows the version of an exe.
 
+## 0.13.1 - 2026-12-13
+
+Fixes for ways to lose data. Two of them need something from you, see **Check** below.
+
+- **An empty file no longer hides the file stored right after it on a disc.** An empty file takes no bytes, so both
+  start at the same position, and everything that told a disc's copies apart by position kept only one of them:
+  `verify --deep` skipped the other file and reported a problem with the manifests of an intact disc, `scandisc`
+  dropped one of the two, and **`restage` without `--from` left zeros in place of the file** - and `verify --deep`
+  passed the result. Discs as `stage` wrote them are fine, and the format does not change.
+  **Check** any disc that an older version rebuilt with `restage`: `verify <label> <drive> --deep` finds the files
+  that are missing on it, and they count as pending again.
+- `stage` no longer stops with `Could not find a part of the path … manifest.enc` when only empty files are pending.
+  They wait for the next disc that has data (exit code 2 until then).
+- **One command at a time changes a catalog.** Two at once (a `stage` during a long `scan`, say) both reported success,
+  and the one that finished last silently undid what the other had saved. Now the second one is refused and names the
+  one that is running; commands that only read still run meanwhile. `verify` does not block anything while it reads a
+  disc: it records what it found at the end, in the catalog as it is then, and waits if another command is changing it.
+  A save also refuses to go over changes the command has not read. **Check**: if you ran two commands at once before, scan
+  again, and compare `discloak discs` with the discs you have (`scandisc` brings one back).
+- **A catalog that has lost its `discloak.key` is no longer taken for "no catalog".** The advice was to run `init`, which
+  made a new, empty catalog over the old one. Now nothing runs on it, `init` included, and the message says which key is
+  missing and where to get it; `init --key-from <disc>` puts the key back, if it is the right one, and changes nothing
+  else. `init` writes the key before the catalog, so one that is cut off cannot leave such a folder.
+- **A crash or power cut during or right after a save no longer leaves files full of zeros.** `discloak.key`, the catalog
+  files, their older versions and the mirror are on the disk before they take their names. A save first writes all its
+  new files and then switches them in one go, so it can hardly be caught half-way, and one that fails (a full drive) leaves the catalog
+  as it was. A file another program has open for a moment is waited for.
+
 ## 0.13.0 - 2026-11-16
 
 - **Sequential packing**: `settings set packing sequential` (or `plan` / `stage --packing sequential` for one run)

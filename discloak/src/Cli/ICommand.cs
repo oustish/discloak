@@ -14,6 +14,8 @@ public interface ICommand
     bool Hidden => false;               // not listed by 'discloak help' (internal)
     bool Interruptible => false;        // stops cleanly on Ctrl+C by checking Interrupt.Requested (others are stopped at once)
     bool ReadOnlyFor(Options opt) => false;      // never changes the catalog in this run: may run while its mirror is not in step
+    bool LocksCatalogFor(Options opt) => NeedsCatalogFor(opt) && !ReadOnlyFor(opt);   // changes the catalog: no other command that does may
+                                                 // run meanwhile (CatalogLock, held from before the catalog is loaded)
     bool FixesMirror(Options opt) => false;      // deals with the mirror itself (sync, restore, setting it): runs when it is not in step
     bool NeedsFilesFor(Options opt) => true;     // false: never uses the file list - it is not read (much faster for a large catalog)
 

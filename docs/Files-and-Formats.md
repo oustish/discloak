@@ -18,11 +18,16 @@ Full design and cryptographic details: [`discloak/ENCRYPTION.md`](../discloak/EN
   files.jsonl.enc          only a marker line that older discloak versions cannot read (see below)
   catalog.hash.json        SHA-256 of each .enc file + key id + save counter + HMAC
   mirror.json              (optional) where the catalog mirror is: {"path": "F:\\discloak-mirror"} - plain JSON
+  catalog.lock             only while a command changes the catalog: which one (see below)
   history\<time>-<command>\   previous versions (.enc files + their catalog.hash.json, never discloak.key)
 ```
 
 Do not edit these files. Use `catalog export` / `catalog import` to read or change the content as plain JSON.
-A save rewrites only the files whose content changed (a scan of one location touches only that location's files).
+A save rewrites only the files whose content changed (a scan of one location touches only that location's files): all of
+them into temp files first, written through to the disk, which then take their names, `catalog.hash.json` last.
+
+A command that changes the catalog holds `catalog.lock` open until it is done, and no other such command runs meanwhile.
+Windows removes the file when the command ends, also when it crashes; there is never one to delete by hand.
 
 Catalogs from before the split kept the whole file list in `files.jsonl.enc`; they are read as they are and split on
 the next save. From then on `files.jsonl.enc` holds a single line that is not JSON, so an **older discloak refuses the

@@ -74,8 +74,8 @@ public static class CatalogSetup
     {
         var (key, file, recovery) = NewKey(opt);
         Directory.CreateDirectory(dir);
+        file.WriteTo(dir);   // first: a catalog without its key could not be opened, a key without a catalog is an empty one
         Catalog.CreateEmpty(dir, "init", key).Save();
-        file.WriteTo(dir);
         Console.WriteLine($"Created an encrypted catalog in {dir}.");
         AfterCreate(recovery);
         return key;
@@ -92,8 +92,8 @@ public static class CatalogSetup
         var file = KeyFile.ReadFrom(from) ?? throw new UserException($"No {KeyFile.FileName} in {from}.");
         var key = opt.Has("recovery") ? UnlockWithRecoveryKey(file) : UnlockWithPassword(file, opt, $"{KeyFile.FileName} in {from}");
         Directory.CreateDirectory(dir);
-        Catalog.CreateEmpty(dir, "init", key).Save();
         file.WriteTo(dir);
+        Catalog.CreateEmpty(dir, "init", key).Save();
         Console.WriteLine($"Created an encrypted catalog in {dir} with the key from {from} (catalog id {file.CatalogId}).");
         Console.WriteLine("It is empty. Fill it from a catalog backup or from the discs:");
         Console.WriteLine($"  discloak catalog backup restore <disc>\\_catalog --force --catalog \"{dir}\"    (the newest backup you have)");
@@ -102,6 +102,51 @@ public static class CatalogSetup
             Console.WriteLine($"Its password is the one of {changed:yyyy-MM-dd}; change it with 'password change' if you like.");
         return key;
     }
+
+    /// <summary>
+    /// A catalog whose discloak.key is gone gets it back from a folder that has it (a disc, a catalog backup, the mirror):
+    /// only if that key file holds the key the catalog is encrypted with. Nothing else in the folder changes.
+    /// </summary>
+    public static int PutKeyBack(string dir, string source, Options opt)
+    {
+        string from = Path.GetFullPath(source);
+        var file = KeyFile.ReadFrom(from) ?? throw new UserException($"No {KeyFile.FileName} in {from}.");
+        string? needed = Catalog.KeyIdIn(dir);
+        using var key = opt.Has("recovery") ? UnlockWithRecoveryKey(file) : UnlockWithPassword(file, opt, $"{KeyFile.FileName} in {from}");
+        if (needed == null || !key.Contains(needed))
+            throw new UserException($"{KeyFile.FileName} in {from} does not open the catalog in {dir}: it holds the key(s) {string.Join(", ", key.All.Select(k => k.KeyId))}, " +
+                                    $"the catalog is encrypted with {needed ?? "a key its files do not name"}. " +
+                                    "Nothing was changed. After a key rotation only discs staged since then have the newer key.");
+        file.WriteTo(dir);
+        var cat = Catalog.Load(dir, "init", key);
+        Console.WriteLine($"Put {KeyFile.FileName} from {from} back into {dir}; the catalog itself was not touched.");
+        if (file.Password?.CreatedUtc is { } changed)
+            Console.WriteLine($"The password is the one of {changed:yyyy-MM-dd}; change it with 'password change' if you like.");
+        if (cat.Integrity.State == IntegrityState.Broken)
+        {
+            Console.WriteLine("The catalog fails its integrity check, though: see 'discloak catalog check'.");
+            return 4;
+        }
+        Console.WriteLine($"The catalog opens: {cat.Files.Count:N0} files, {cat.Discs.Count:N0} discs.");
+        return 0;
+    }
+
+    /// <summary>For a catalog without its discloak.key (CatalogKind.KeyMissing): what to do - and what not.</summary>
+    public static UserException KeyMissing(string dir)
+    {
+        string? mirror = Mirror.PathFor(dir);
+        return new UserException(
+            $"The catalog in {dir} has lost its {KeyFile.FileName}: its files are there, encrypted with key {Catalog.KeyIdIn(dir) ?? "(not named)"}, " +
+            "but nothing here can open them. Nothing was changed. Put the key back:\n" +
+            (mirror != null ? $"  from its mirror {mirror}:\n    discloak catalog mirror restore --catalog \"{dir}\"\n" : "") +
+            "  from the newest disc staged from this catalog, or a catalog backup (a disc's _catalog):\n" +
+            $"    discloak init --key-from <disc or folder> --catalog \"{dir}\"\n" +
+            "That checks that it is the right key. (A new catalog needs another, empty folder.)");
+    }
+
+    /// <summary>Opening the catalog in dir first has to encrypt a plaintext one, or finish or undo doing so.</summary>
+    public static bool NeedsMigration(string dir) =>
+        Directory.Exists(dir) && (Catalog.Detect(dir) == CatalogKind.Plain || HasPlaintextLeftovers(dir));
 
     static void AfterCreate(string? recovery)
     {
@@ -199,7 +244,7 @@ public static class CatalogSetup
             {
                 bool damaged = PlainProblems(snap).Count > 0;
                 foreach (string name in plainNames)
-                    File.WriteAllBytes(Path.Combine(snap, name + Catalog.Suffix), FileCrypto.Seal(File.ReadAllBytes(Path.Combine(snap, name)), key.Current, KeyPurpose.Catalog));
+                    Durable.WriteAllBytes(Path.Combine(snap, name + Catalog.Suffix), FileCrypto.Seal(File.ReadAllBytes(Path.Combine(snap, name)), key.Current, KeyPurpose.Catalog));
                 Catalog.WriteIntegrity(snap, key.Current, 0, unverified: damaged);
                 converted++;
             }

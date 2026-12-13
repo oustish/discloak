@@ -55,6 +55,8 @@ public sealed class CatalogCommand : ICommand
         opt.Args.Count > 0 && opt.Args[0].ToLowerInvariant() is "check" or "history" or "export" ||
         Is(opt, "backup", "create") || Is(opt, "mirror", "status");
 
+    public bool LocksCatalogFor(Options opt) => !ReadOnlyFor(opt) && !Is(opt, "backup", "verify");
+
     public bool FixesMirror(Options opt) => Is(opt, "mirror", "sync") || Is(opt, "mirror", "restore");
 
     static bool Is(Options opt, string sub, string action) =>
@@ -475,6 +477,7 @@ public sealed class CatalogCommand : ICommand
         var kind = Catalog.Detect(target);
         if (kind == CatalogKind.Plain)
             throw new UserException($"{target} holds a catalog that is not encrypted; let discloak encrypt it first (any command), or move it away.");
+        if (kind == CatalogKind.KeyMissing) throw CatalogSetup.KeyMissing(target);
         bool existing = kind == CatalogKind.Encrypted;
         KeyRing key;
         if (existing)
@@ -509,12 +512,12 @@ public sealed class CatalogCommand : ICommand
             var inBackup = Catalog.StoredFilesIn(side).Append(Catalog.IntegrityFile).ToList();
             foreach (string name in inBackup)
             {
-                File.Copy(Path.Combine(side, name), Path.Combine(target, name), overwrite: true);
+                Durable.Copy(Path.Combine(side, name), Path.Combine(target, name));
                 Console.WriteLine($"restored {name}" + (loaded[name].Status == RsStatus.Repaired ? "  (repaired from parity data)" : ""));
             }
             foreach (string name in Catalog.StoredFilesIn(target).Except(inBackup, StringComparer.Ordinal))
                 File.Delete(Path.Combine(target, name));   // the backup did not have this file
-            if (!existing) File.WriteAllBytes(KeyFile.NewPathIn(target), keyBytes.Data);
+            if (!existing) Durable.WriteAllBytes(KeyFile.NewPathIn(target), keyBytes.Data);
         }
         finally { Directory.Delete(side, true); }
 

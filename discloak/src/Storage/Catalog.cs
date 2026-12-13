@@ -41,6 +41,7 @@ public sealed class IntegrityManifest
 public enum CatalogKind
 {
     None,        // no catalog
+    KeyMissing,  // an encrypted catalog's files without its discloak.key: nothing may be created over it
     Plain,       // a catalog from before encryption: to be migrated
     Encrypted
 }
@@ -106,8 +107,32 @@ public sealed class Catalog
     public static CatalogKind Detect(string dir)
     {
         if (KeyFile.ExistsIn(dir)) return CatalogKind.Encrypted;
-        return CoveredFiles.Any(n => File.Exists(Path.Combine(dir, n))) ? CatalogKind.Plain : CatalogKind.None;
+        if (CoveredFiles.Any(n => File.Exists(Path.Combine(dir, n)))) return CatalogKind.Plain;
+        return StoredFilesIn(dir).Count > 0 || ListHistory(dir).Count > 0 ? CatalogKind.KeyMissing : CatalogKind.None;
     }
+
+    /// <summary>The id of the key the catalog in dir was last saved with, without any key (catalog.hash.json, else the files themselves).</summary>
+    public static string? KeyIdIn(string dir)
+    {
+        foreach (string d in ListHistory(dir).Select(id => Path.Combine(dir, HistoryFolder, id)).Prepend(dir))
+        {
+            if (TryReadManifest(d)?.KeyId is { } id) return id;
+            if (StoredFilesIn(d).Select(n => FileCrypto.KeyIdOf(Path.Combine(d, n))).FirstOrDefault(k => k != null) is { } inFile) return inFile;
+        }
+        return null;
+    }
+
+    static IntegrityManifest? TryReadManifest(string dir)
+    {
+        try { return JsonStore.ReadObject<IntegrityManifest>(Path.Combine(dir, IntegrityFile)); }
+        catch (JsonException) { return null; }
+    }
+
+    /// <summary>How often the catalog in dir was saved (0: never, or catalog.hash.json cannot be read).</summary>
+    public static long SavesOf(string dir) => TryReadManifest(dir)?.Generation ?? 0;
+
+    /// <summary>The save this catalog was loaded from, or its own last one (see SavesOf).</summary>
+    public long Generation => generation;
 
     /// <summary>
     /// Loads, verifies and decrypts the catalog. A broken catalog is returned EMPTY with State = Broken (unless
@@ -316,6 +341,11 @@ public sealed class Catalog
             throw new InvalidOperationException("The catalog is broken; refusing to overwrite it. Run 'catalog check'.");
         if (Keys == null) throw new InvalidOperationException("This catalog has no key and cannot be saved.");
         if (SaveBlockedBy != null) throw new UserException(SaveBlockedBy);
+        // CatalogLock keeps other commands out; this catches what it cannot see (a copy put there by hand, an older
+        // version of the program): never save over changes this command has not read
+        if (SavesOf(Dir) is var onDisk && onDisk != generation)
+            throw new UserException($"The catalog in {Dir} was changed while this command ran (it read save {generation}, save {onDisk} is there now). " +
+                                    "Nothing was saved over it; run this command again.");
 
         if (!snapshotDone)
         {
@@ -326,68 +356,95 @@ public sealed class Catalog
         using var _ = Interrupt.Critical();   // Ctrl+C waits until all files and their hashes are written
         Directory.CreateDirectory(Dir);
         KeyFile.MigrateName(Dir);   // a catalog from before 0.8.0: its bdxl.key becomes discloak.key (see KeyFile.LegacyFileName)
-        // the file list in parts of at most FilesPerShard records, one location never sharing a part with another, so a
-        // change to one location leaves the parts of the others as they are (and unchanged parts are not rewritten).
-        // Each part is serialized, compressed and encrypted on its own, in parallel.
-        var written = new HashSet<string>(StringComparer.Ordinal);
-        if (FilesLoaded)
+
+        foreach (string left in Directory.EnumerateFiles(Dir, "*" + Suffix + TempSuffix)) File.Delete(left);   // of a save that was cut off
+
+        // 1. everything that takes time, into temp files: the catalog stays as it is until all of them are on the disk
+        var fresh = new System.Collections.Concurrent.ConcurrentDictionary<string, string>(StringComparer.Ordinal);   // stored name -> its plaintext's hash
+        try
         {
-            var shards = Files.GroupBy(f => f.Root, StringComparer.Ordinal).OrderBy(g => g.Key, StringComparer.Ordinal)
-                .SelectMany(g => g.OrderBy(f => f.RelPath, StringComparer.Ordinal).Chunk(Math.Max(1, FilesPerShard))).ToList();
-            var names = new string[shards.Count];
-            Parallel.For(0, shards.Count, i => names[i] = WriteEncrypted($"files.{i:D3}.jsonl", ms => JsonStore.WriteLinesTo(ms, shards[i])));
-            written.UnionWith(names);
-            written.Add(WriteEncrypted("files.jsonl", ms => ms.Write(TooOldMarker)));
+            // the file list in parts of at most FilesPerShard records, one location never sharing a part with another, so a
+            // change to one location leaves the parts of the others as they are (and unchanged parts are not rewritten).
+            // Each part is serialized, compressed and encrypted on its own, in parallel.
+            var names = new HashSet<string>(StringComparer.Ordinal);
+            if (FilesLoaded)
+            {
+                var shards = Files.GroupBy(f => f.Root, StringComparer.Ordinal).OrderBy(g => g.Key, StringComparer.Ordinal)
+                    .SelectMany(g => g.OrderBy(f => f.RelPath, StringComparer.Ordinal).Chunk(Math.Max(1, FilesPerShard))).ToList();
+                var written = new string[shards.Count];
+                Parallel.For(0, shards.Count, i => written[i] = WriteEncrypted($"files.{i:D3}.jsonl", ms => JsonStore.WriteLinesTo(ms, shards[i]), fresh));
+                names.UnionWith(written);
+                names.Add(WriteEncrypted("files.jsonl", ms => ms.Write(TooOldMarker), fresh));
+            }
+            else
+            {
+                var kept = StoredFilesIn(Dir).Where(n => ShardName.IsMatch(n) || n == UnsplitFiles).ToList();   // not read: kept as they are,
+                Parallel.ForEach(kept, n => ReEncryptLegacy(n, fresh));                                            // in today's format
+                names.UnionWith(kept);
+            }
+            names.Add(WriteEncrypted("discs.jsonl", ms => JsonStore.WriteLinesTo(ms, Discs.OrderBy(d => d.Label, StringComparer.Ordinal)), fresh));
+            names.Add(WriteEncrypted("blanks.jsonl", ms => JsonStore.WriteLinesTo(ms, Blanks.OrderBy(b => b.Id, StringComparer.Ordinal)), fresh));
+            names.Add(WriteEncrypted("settings.json", ms => ms.Write(JsonStore.ObjectToBytes(Settings)), fresh));
+
+            var manifest = new IntegrityManifest { CreatedUtc = DateTime.UtcNow, KeyId = Keys.Current.KeyId, Generation = generation + 1 };
+            foreach (string name in names.Order(StringComparer.Ordinal))
+                manifest.Files[name] = Hashing.HashFile(Path.Combine(Dir, fresh.ContainsKey(name) ? name + TempSuffix : name));
+            manifest.Mac = manifest.ComputeMac(Keys.Current);
+            string hashFile = Path.Combine(Dir, IntegrityFile);
+            JsonStore.WriteObject(hashFile + NextSuffix, manifest);
+
+            // 2. the new files take their names, the list of their hashes last: moments, not the whole save
+            foreach (var (name, plainHash) in fresh)
+            {
+                Durable.Replace(Path.Combine(Dir, name + TempSuffix), Path.Combine(Dir, name));
+                lock (plainHashes) plainHashes[name] = plainHash;
+            }
+            foreach (string stale in StoredFilesIn(Dir).Where(n => !names.Contains(n)))   // parts no longer needed
+            {
+                File.Delete(Path.Combine(Dir, stale));
+                lock (plainHashes) plainHashes.Remove(stale);
+            }
+            Durable.Replace(hashFile + NextSuffix, hashFile);
+            generation = manifest.Generation;
         }
-        else
+        catch
         {
-            var kept = StoredFilesIn(Dir).Where(n => ShardName.IsMatch(n) || n == UnsplitFiles).ToList();   // not read: kept as they are,
-            Parallel.ForEach(kept, ReEncryptLegacy);                                                           // in today's format
-            written.UnionWith(kept);
+            foreach (string name in fresh.Keys.Select(n => n + TempSuffix).Append(IntegrityFile + NextSuffix))
+                try { File.Delete(Path.Combine(Dir, name)); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            throw;
         }
-        written.Add(WriteEncrypted("discs.jsonl", ms => JsonStore.WriteLinesTo(ms, Discs.OrderBy(d => d.Label, StringComparer.Ordinal))));
-        written.Add(WriteEncrypted("blanks.jsonl", ms => JsonStore.WriteLinesTo(ms, Blanks.OrderBy(b => b.Id, StringComparer.Ordinal))));
-        written.Add(WriteEncrypted("settings.json", ms => ms.Write(JsonStore.ObjectToBytes(Settings))));
-        foreach (string stale in StoredFilesIn(Dir).Where(n => !written.Contains(n)))   // parts no longer needed
-        {
-            File.Delete(Path.Combine(Dir, stale));
-            lock (plainHashes) plainHashes.Remove(stale);
-        }
-        WriteIntegrity(Dir, Keys.Current, ++generation);
         Integrity = new IntegrityReport { State = IntegrityState.Ok };
         Mirror.Sync(Dir);   // the mirror (if any) gets the same files
     }
 
-    /// <summary>
-    /// Serializes into memory and encrypts (compressed) straight into &lt;name&gt;.enc, via a temp file, then renamed -
-    /// unless the file already holds exactly this, encrypted with the current key. Returns the stored name.
-    /// </summary>
+    const string TempSuffix = ".tmp", NextSuffix = ".next";
+
     /// <summary>
     /// A stored file this save keeps as it is (its part of the file list was not read) but which is still in the
     /// format from before 0.8.0 (BDXLENC2): decrypted and encrypted again in today's (DCLKENC2), content unchanged.
     /// </summary>
-    void ReEncryptLegacy(string stored)
+    void ReEncryptLegacy(string stored, IDictionary<string, string> fresh)
     {
-        string path = Path.Combine(Dir, stored), tmp = path + ".tmp";
+        string path = Path.Combine(Dir, stored), tmp = path + TempSuffix;
         if (!FileCrypto.IsLegacy(path)) return;
         byte[] plain = FileCrypto.Open(File.ReadAllBytes(path), Keys!, KeyPurpose.Catalog);
         try
         {
-            using (var output = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 20))
-                FileCrypto.Encrypt(new MemoryStream(plain, writable: false), output, Keys!.Current, KeyPurpose.Catalog, level: CompressionLevel);
-            File.Move(tmp, path, overwrite: true);
+            using var output = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 20);
+            fresh[stored] = FileCrypto.Encrypt(new MemoryStream(plain, writable: false), output, Keys!.Current, KeyPurpose.Catalog, level: CompressionLevel);
+            output.Flush(flushToDisk: true);
         }
-        finally
-        {
-            CryptographicOperations.ZeroMemory(plain);
-            if (File.Exists(tmp)) File.Delete(tmp);
-        }
+        finally { CryptographicOperations.ZeroMemory(plain); }
     }
 
-    string WriteEncrypted(string name, Action<Stream> write)
+    /// <summary>
+    /// Serializes and encrypts (compressed) into a temp file next to &lt;name&gt;.enc, adding it to fresh - unless the file
+    /// already holds exactly this, encrypted with the current key. Returns the stored name.
+    /// </summary>
+    string WriteEncrypted(string name, Action<Stream> write, IDictionary<string, string> fresh)
     {
         // 1. only hash what would be written: an unchanged file is neither kept in memory nor rewritten
-        string stored = name + Suffix, path = Path.Combine(Dir, stored), tmp = path + ".tmp";
+        string stored = name + Suffix, path = Path.Combine(Dir, stored), tmp = path + TempSuffix;
         string hash;
         using (var hashing = new HashingSink()) { write(hashing); hash = hashing.Hex(); }
         string? known;
@@ -414,6 +471,7 @@ public sealed class Catalog
             using var input = pipe.Reader.AsStream(leaveOpen: true);
             using var output = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 20);
             written = FileCrypto.Encrypt(input, output, Keys!.Current, KeyPurpose.Catalog, level: CompressionLevel);
+            output.Flush(flushToDisk: true);
         }
         catch
         {
@@ -429,8 +487,7 @@ public sealed class Catalog
             File.Delete(tmp);
             throw new InvalidOperationException($"{stored}: the catalog changed while it was being written; nothing was replaced.");
         }
-        File.Move(tmp, path, overwrite: true);
-        lock (plainHashes) plainHashes[stored] = hash;
+        fresh[stored] = hash;
         return stored;
     }
 
@@ -448,9 +505,9 @@ public sealed class Catalog
 
         string target = Path.Combine(historyDir, id);
         Directory.CreateDirectory(target);
-        foreach (string name in present) File.Copy(Path.Combine(dir, name), Path.Combine(target, name));
+        foreach (string name in present) Durable.CopyTo(Path.Combine(dir, name), Path.Combine(target, name));
         string manifestPath = Path.Combine(dir, IntegrityFile);
-        if (File.Exists(manifestPath)) File.Copy(manifestPath, Path.Combine(target, IntegrityFile));   // the hashes stay next to the old files
+        if (File.Exists(manifestPath)) Durable.CopyTo(manifestPath, Path.Combine(target, IntegrityFile));   // the hashes stay next to the old files
 
         foreach (string old in ListHistory(dir).Skip(keep))
             Directory.Delete(Path.Combine(historyDir, old), recursive: true);
@@ -486,10 +543,10 @@ public sealed class Catalog
         CreateSnapshot(dir, commandName, keep + 1);
 
         var inSnapshot = StoredFilesIn(snap);
-        foreach (string name in inSnapshot) File.Copy(Path.Combine(snap, name), Path.Combine(dir, name), overwrite: true);
+        foreach (string name in inSnapshot) Durable.Copy(Path.Combine(snap, name), Path.Combine(dir, name));
         foreach (string name in StoredFilesIn(dir).Except(inSnapshot, StringComparer.Ordinal))
             File.Delete(Path.Combine(dir, name));   // that version did not have this file
-        if (trusted) File.Copy(Path.Combine(snap, IntegrityFile), Path.Combine(dir, IntegrityFile), overwrite: true);
+        if (trusted) Durable.Copy(Path.Combine(snap, IntegrityFile), Path.Combine(dir, IntegrityFile));
         else WriteIntegrity(dir, key.Current, 0);
     }
 }

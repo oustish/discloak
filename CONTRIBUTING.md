@@ -10,7 +10,7 @@ From the repository root:
 
 ```
 dotnet build Discloak.slnx -c Release
-dotnet test Discloak.slnx -c Release                    # all tests, a few seconds
+dotnet test Discloak.slnx -c Release                    # all tests, about half a minute
 cd discloak && dotnet publish -p:PublishProfile=win-x64         # one file: publish/discloak.exe
 ```
 

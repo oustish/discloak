@@ -146,14 +146,14 @@ public static class Mirror
     static void CopyChecked(string src, string dst, string? expectedHash)
     {
         string tmp = dst + ".tmp";
-        File.Copy(src, tmp, overwrite: true);
+        Durable.CopyTo(src, tmp);
         string got = Hashing.HashFile(tmp);
         if (!Hashing.SameHash(got, expectedHash ?? Hashing.HashFile(src)))
         {
             File.Delete(tmp);
             throw new IOException($"Copying {System.IO.Path.GetFileName(src)} to {System.IO.Path.GetDirectoryName(dst)} did not read back correctly.");
         }
-        File.Move(tmp, dst, overwrite: true);
+        Durable.Replace(tmp, dst);
     }
 
     static IntegrityManifest? TryReadManifest(string dir)

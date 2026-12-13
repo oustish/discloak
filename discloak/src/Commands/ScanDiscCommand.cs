@@ -57,7 +57,7 @@ public sealed class ScanDiscCommand : ICommand
         var manifestHashes = new Dictionary<int, string>();
         var lines = DiscFiles.ReadManifest(mount, c.Keys, manifestHashes) ?? throw new UserException($"{label} has no manifest.");
         var packList = DiscFiles.ReadPackList(mount);
-        int packs = Math.Max(packList.Count == 0 ? 0 : packList.Keys.Max(), lines.Count == 0 ? 0 : lines.Max(l => DiscFormat.PackOf(l.At + Math.Max(0, l.Size - 1))));
+        int packs = Math.Max(packList.Count == 0 ? 0 : packList.Keys.Max(), lines.Where(l => l.Size > 0).Select(l => DiscFormat.PackOf(l.At + l.Size - 1)).DefaultIfEmpty(0).Max());
         var problems = new List<string>();
         for (int p = 1; p <= packs; p++)
         {
@@ -119,7 +119,7 @@ public sealed class ScanDiscCommand : ICommand
                 copy.Part = line.Part!.Value; copy.Parts = line.Parts!.Value; copy.Offset = line.Offset!.Value;
                 copy.PartSha256 = line.Sha256.ToUpperInvariant();
             }
-            if (rec.Backups.Any(b => b.Disc == label && b.At == line.At)) { already++; continue; }
+            if (rec.Backups.Any(b => b.Disc == label && b.Place == line.Place)) { already++; continue; }
             links.Add((rec, copy));
         }
 

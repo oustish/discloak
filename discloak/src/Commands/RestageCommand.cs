@@ -150,7 +150,7 @@ public sealed class RestageCommand : ICommand
                                   "or --allow-partial to restage without those files.");
                 return 3;
             }
-            foreach (var f in c.Cat.Files) f.Backups.RemoveAll(b => b.Disc == disc.Label && failed.Any(x => x.At == b.At));
+            foreach (var f in c.Cat.Files) f.Backups.RemoveAll(b => b.Disc == disc.Label && failed.Any(x => x.Place == b.Place));
         }
 
         var onDisc = c.Arc.CopiesOn(disc.Label);
