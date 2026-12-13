@@ -138,7 +138,7 @@ discloak stage <destDir> [--max-discs N] [--min-fill 0.9] [--split] [--with-cata
 
 Folder: `<destDir>\<label>\` (`<label>.s2` … for sessions) holding the packs `data\NNN\NNNNNN.pack` (64 MiB each; a
 session's packs continue the disc's numbering), `manifest.enc` (a session: `manifest.sN.enc`, only its own files),
-`packs.sha256`, `disc.json`, `discloak.key`, `README.txt`, `_program\`, optional `_catalog\`. See [Files and Formats](Files-and-Formats.md#a-staged--burned-disc).
+`packs.sha256`, `disc.json`, `discloak.key`, `README.txt`, `_repair\`, `_program\`, optional `_catalog\`. See [Files and Formats](Files-and-Formats.md#a-staged--burned-disc).
 `_program\` is the program that staged the disc: `discloak.exe` (self-contained, needs nothing installed), its source
 code and the licenses, about 40 MB - so the disc can be read with nothing else. The plan keeps room for it on every
 disc and every appended session.
@@ -220,6 +220,7 @@ Before the packs, the disc's other files are checked, a line each:
 | `manifest.enc`, `manifest.sN.enc` | SHA-256 as the catalog has it; `--deep` also decrypts each one and compares the files it lists with the catalog |
 | `discloak.key` | readable, this catalog's, with a password envelope |
 | `README.txt` | readable |
+| `_repair\` | the manifests, `discloak.key` and `disc.json` against their repair data: whether damage in them can be rebuilt |
 | `_program\` | every file readable, the source zip opens, `discloak.exe` present (its version is shown) |
 | `_catalog\` | every file against its repair data (as `catalog backup verify` does; a damaged spot that cannot be read counts as damaged and is repairable like any other) |
 
@@ -334,14 +335,15 @@ discloak restage <label> <destDir> [--from dirA;dirB] [--allow-partial]
 | `--allow-partial` | stage even if some files cannot be rebuilt (they are dropped from the disc's record) |
 
 Same layout as before: a pack whose hash matches is copied as it is; any other is rebuilt from the source files and
-encrypted again. The disc becomes *staged* until `burned`. Ctrl+C keeps `<label>.partial` for `--from`.
+encrypted with the catalog's newest key. After a [key rotation](Guide-Security.md#rotating-the-master-key), packs taken over keep
+the old key, and `restage` says how many do. The disc becomes *staged* until `burned`. Ctrl+C keeps `<label>.partial` for `--from`.
 Every pack is printed when it is written, with the progress, speed and time left
 (`[DISC-0001] pack 2 of 1,485: rebuilt       0.1%    35.2 MB/s  ~46m 50s left`).
 
 ### restore
 Copy files back from mounted discs.
 ```
-discloak restore <destDir> <text|hashPrefix|*> --mount F:\;G:\ [--disc label] [--source alias] [--flat] [--overwrite]
+discloak restore <destDir> <text|hashPrefix|*> --mount F:\;G:\ [--disc label] [--source alias] [--flat] [--overwrite] [--salvage]
 ```
 | Option | |
 |---|---|
@@ -350,6 +352,7 @@ discloak restore <destDir> <text|hashPrefix|*> --mount F:\;G:\ [--disc label] [-
 | `--source alias` | only files of this location |
 | `--flat` | no alias/path folders |
 | `--overwrite` | replace existing files |
+| `--salvage` | a file that is damaged on every mounted disc: put it together from what each still has, or keep it as `<name>.damaged` with zeros where nothing could be read, and a list of those places ([Damaged files](Guide-Restoring.md#damaged-files)) |
 
 Only the parts of the packs a file needs are read. A file in a damaged spot is taken from another mounted disc with a
 copy, if there is one; the rest is restored anyway. Exit code 2: more discs needed (listed); 3: failures.

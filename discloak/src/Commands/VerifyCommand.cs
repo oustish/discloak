@@ -20,7 +20,8 @@ public sealed class VerifyCommand : ICommand
           manifests       their SHA-256 as the catalog has it; --deep also decrypts them and compares their files with the
                           catalog (and records the hashes of a disc staged before the catalog kept them)
           discloak.key    this catalog's
-          README.txt, _program (the exe, its source zip) and _catalog (every file against its repair data)
+          README.txt, _program (the exe, its source zip), _repair (repair data for the manifests, discloak.key and disc.json)
+          and _catalog (every file against its repair data)
 
         Reads that fail: a pack, chunk or header that cannot be read, or comes back wrong, is read again from the disc itself
         (past the Windows file cache) before it counts as damaged. One that comes right on a retry is printed as RE-READ: the
@@ -554,9 +555,10 @@ public sealed class VerifyCommand : ICommand
     {
         byte[]? Read(string path) => File.Exists(path) ? DiscRead.AllBytes(path, noCache) : null;   // null: missing
         int problems = 0;
+        var reported = new HashSet<string>(StringComparer.OrdinalIgnoreCase);   // the files with a problem
         void Report(string name, string? problem, string ok = "")
         {
-            if (problem != null) problems++;
+            if (problem != null) { problems++; reported.Add(name); }
             Console.WriteLine(problem == null ? $"  OK       {name}{ok}" : $"  PROBLEM  {name}: {problem}");
         }
         bool OurCatalog(string? id) => id == null || id.Equals(c.Keys.CatalogId, StringComparison.OrdinalIgnoreCase);
@@ -571,7 +573,8 @@ public sealed class VerifyCommand : ICommand
                 info == null ? "is missing"
                 : info.Unreadable()
                   ?? (!OurCatalog(info.CatalogId) ? "belongs to another catalog"
-                  : disc.KeyId != null && info.KeyId != null && !info.KeyId.Equals(disc.KeyId, StringComparison.OrdinalIgnoreCase) ? $"names key {info.KeyId}, the catalog {disc.KeyId}"
+                  : disc.KeyId != null && info.KeyId != null && !info.KeyId.Equals(disc.KeyId, StringComparison.OrdinalIgnoreCase) &&
+                    !info.KeyId.Equals(disc.PendingAppend?.KeyIdBefore, StringComparison.OrdinalIgnoreCase) ? $"names key {info.KeyId}, the catalog {disc.KeyId}"
                   : info.Sessions != disc.Sessions && info.Sessions != burned ? $"says {info.Sessions} session(s), the catalog {disc.Sessions}"
                   : null));
         }
@@ -674,6 +677,34 @@ public sealed class VerifyCommand : ICommand
         string readme = Path.Combine(mount, DiscFiles.ReadmeName);
         try { Report(DiscFiles.ReadmeName, Read(readme) is not { } bytes ? "is missing" : bytes.Length == 0 ? "is empty" : null); }
         catch (IOException ex) { Report(DiscFiles.ReadmeName, $"cannot be read ({ex.Message})"); }
+
+        // _repair: the files it is for, against it. One already reported above is not counted twice: here it only says that it
+        // can be rebuilt
+        string repair = Path.Combine(mount, DiscRepair.FolderName);
+        if (!Directory.Exists(repair))
+            Console.WriteLine($"  -        {DiscRepair.FolderName}: none on this disc (staged before 0.15.0, or it had no room for it)");
+        else
+        {
+            var good = new List<string>();
+            var rebuilds = new List<string>();
+            var bad = new List<string>();
+            foreach (string path in Directory.GetFiles(repair, "*.repair.json").Order(StringComparer.OrdinalIgnoreCase))
+            {
+                string name = Path.GetFileName(path)[..^".repair.json".Length];
+                try
+                {
+                    var r = CatalogCommand.Load(mount, name, noCache, repairDir: repair);
+                    if (r.Status == RsStatus.Ok) good.Add(name);
+                    else if (r.Status == RsStatus.Repaired && r.BadData > 0 && reported.Contains(name)) rebuilds.Add(name);
+                    else bad.Add(r.Status == RsStatus.Unrecoverable ? $"{name} is damaged beyond what it can rebuild"
+                                 : r.BadData > 0 ? $"{name} is damaged; the repair data rebuilds it whenever it is read" : $"the repair data of {name} is damaged itself ({name} is intact)");
+                }
+                catch (UserException) { bad.Add($"the repair data of {name} cannot be read"); }
+            }
+            Report(DiscRepair.FolderName, bad.Count > 0 ? string.Join("; ", bad) : good.Count + rebuilds.Count == 0 ? "holds no repair data" : null,
+                   $" ({(good.Count > 0 ? string.Join(", ", good) + ": intact" : "")}{(good.Count > 0 && rebuilds.Count > 0 ? "; " : "")}" +
+                   $"{(rebuilds.Count > 0 ? string.Join(", ", rebuilds) + ": damaged, rebuilt from here whenever it is read" : "")})");
+        }
 
         // _program: the program that wrote the disc - its exe, source and licenses readable, the source zip whole
         string program = Path.Combine(mount, DiscProgram.FolderName);

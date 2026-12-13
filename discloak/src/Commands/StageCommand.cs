@@ -20,6 +20,8 @@ public sealed class StageCommand : ICommand
           packs.sha256, disc.json   the packs' hashes; the label, date and key id - readable without the password
           discloak.key              the master key, wrapped by today's password
           README.txt                the formats, to read the disc without discloak
+          _repair/                  repair data for the manifest, discloak.key and disc.json: they can be rebuilt when up to a
+                                    fifth of them is damaged. About 17 MB; plan keeps room for it
           _program/                 the program that staged it (discloak.exe, self-contained, about 37 MB), its source code
                                     and the licenses, so the disc can be read with nothing else; plan keeps room for it
           _catalog/                 with --with-catalog: a catalog backup with repair data
@@ -47,7 +49,9 @@ public sealed class StageCommand : ICommand
           The disc must not be finalized, and the burning program must continue the disc's file system (multisession /
           "import previous session"), or the earlier files disappear from view. Free space = disc size - earlier sessions -
           the disc's reserve, which every session needs again. A changed file whose older version is on the disc is stored
-          again, so both versions stay restorable. Only a disc encrypted with a key of this catalog can take a session.
+          again, so both versions stay restorable. Only a disc encrypted with a key of this catalog can take a session; the
+          session is encrypted with the catalog's newest key, so after 'password change --rotate-key' the old one does not
+          open it.
           Afterwards: 'burned L' for the session, or 'discard L' to take it back.
 
         stage refresh <folder>: brings disc folders that are staged but not burned yet up to date - one disc folder, or every
@@ -77,7 +81,7 @@ public sealed class StageCommand : ICommand
         if (c.Opt.Get("append") is { } appendTo) return Append(c, destDir, appendTo);
         int maxDiscs = c.Opt.GetInt("max-discs", 1);
         double minFill = double.Parse(c.Opt.GetOr("min-fill", "0"), CultureInfo.InvariantCulture);
-        var plan = c.Arc.MakePlan(c.Opt.Has("split"), programSpace: DiscProgram.SpaceFor(c.Opt), packing: Packing.For(c.Opt, c.Settings));
+        var plan = c.Arc.MakePlan(c.Opt.Has("split"), programSpace: DiscProgram.SpaceFor(c.Opt), packing: Packing.For(c.Opt, c.Settings), repairSpace: DiscRepair.SpaceOnDisc());
         if (c.Cat.Blanks.Count == 0)
         {
             Console.WriteLine("No blank discs are registered. Register some first, e.g.:  blanks add 5 --size 96882130944 --reserve 200MB");
@@ -137,7 +141,7 @@ public sealed class StageCommand : ICommand
             }
 
             c.Cat.Blanks.Remove(bin.Blank);   // this blank disc is now spoken for
-            var (dups, folderBytes) = Finish(c, disc, dir, manifest, Space(disc.Packs.Count, manifest), occupiedBefore: 0, c.Key, session: 1);
+            var (dups, folderBytes) = Finish(c, disc, dir, manifest, Space(disc.Packs.Count, manifest), occupiedBefore: 0, disc.Capacity, c.Key, session: 1);
             Console.WriteLine($"{label}: {disc.FileCount:N0} files, {SizeText.Bytes(disc.UsedBytes)} bytes staged in {dir}" +
                               (dups > 0 ? $" ({dups} duplicate file(s) linked, not stored again)" : ""));
 
@@ -171,7 +175,7 @@ public sealed class StageCommand : ICommand
         var target = AppendTarget.Open(c, label);
         var disc = target.Disc;
 
-        var plan = c.Arc.MakePlan(c.Opt.Has("split"), [target.AsBlank()], DiscProgram.SpaceFor(c.Opt), Packing.For(c.Opt, c.Settings));
+        var plan = c.Arc.MakePlan(c.Opt.Has("split"), [target.AsBlank()], DiscProgram.SpaceFor(c.Opt), Packing.For(c.Opt, c.Settings), DiscRepair.SpaceOnDisc());
         var bin = plan.Bins[0];
         Console.WriteLine($"{disc.Label}: {SizeText.Bytes(target.Free)} bytes free for files in session {target.Session} " +
                           $"({SizeText.Bytes(target.Reserve)} bytes stay reserved for its manifest, disc.json and catalog backup).");
@@ -188,14 +192,16 @@ public sealed class StageCommand : ICommand
         string dir = Path.Combine(destDir, $"{disc.Label}.s{target.Session}");
         if (Directory.Exists(dir)) throw new UserException($"Folder already exists: {dir}");
 
-        var key = c.Keys.For(disc.KeyId);   // the disc's own key (checked by AppendTarget), even after a key rotation
-        disc.KeyId = key.KeyId;
+        // the catalog's newest key, also on a disc from before a key rotation: whoever has the old key must not read what is
+        // stored now. Each pack and manifest names its key, and the session's discloak.key holds all of them
+        var key = c.Key;
         long occupiedBefore = AppendTarget.Occupied(disc);
         var session = new AppendSession
         {
             Number = target.Session, CreatedUtc = DateTime.UtcNow, FileCountBefore = disc.FileCount, UsedBytesBefore = disc.UsedBytes,
-            OccupiedBytesBefore = disc.OccupiedBytes, PacksBefore = disc.Packs.Count
+            OccupiedBytesBefore = disc.OccupiedBytes, PacksBefore = disc.Packs.Count, KeyIdBefore = disc.KeyId
         };
+        disc.KeyId = key.KeyId;
         disc.PendingAppend = session;
         disc.Sessions = session.Number;
         var manifest = StorePieces(disc, dir, bin.Pieces, key, c.Settings, out int leftOut);   // its packs continue the disc's numbering
@@ -204,6 +210,7 @@ public sealed class StageCommand : ICommand
         if (disc.FileCount == session.FileCountBefore)
         {
             disc.PendingAppend = null;
+            disc.KeyId = session.KeyIdBefore;
             disc.Sessions = session.Number - 1;
             disc.Packs.RemoveRange(session.PacksBefore, disc.Packs.Count - session.PacksBefore);
             if (Directory.Exists(dir)) Directory.Delete(dir, true);
@@ -214,7 +221,7 @@ public sealed class StageCommand : ICommand
 
         // the session's own manifest (manifest.sN.enc) lists only its files; the earlier manifests stay on the disc
         long sessionFiles = disc.UsedBytes - session.UsedBytesBefore;
-        var (dups, folderBytes) = Finish(c, disc, dir, manifest, Space(disc.Packs.Count - session.PacksBefore, manifest), occupiedBefore, key, session.Number);
+        var (dups, folderBytes) = Finish(c, disc, dir, manifest, Space(disc.Packs.Count - session.PacksBefore, manifest), occupiedBefore, occupiedBefore + target.Room, key, session.Number);
         Console.WriteLine($"{disc.Label} session {session.Number}: {disc.FileCount - session.FileCountBefore:N0} files, " +
                           $"{SizeText.Bytes(sessionFiles)} bytes staged in {dir}" +
                           (dups > 0 ? $" ({dups} duplicate file(s) linked, not stored again)" : ""));
@@ -360,10 +367,10 @@ public sealed class StageCommand : ICommand
     /// <summary>
     /// Writes manifest + disc.json, links duplicates, saves, and writes the catalog backup (--with-catalog). The disc
     /// counts as occupied by the space of the session's packs and manifest plus its reserve - or the space of the whole
-    /// folder, if its metadata came out larger. Returns that folder's space on the disc.
+    /// folder, if its metadata came out larger. limit: what the disc holds (null: not known). Returns the folder's space on the disc.
     /// </summary>
     static (int Dups, long FolderBytes) Finish(Ctx c, DiscRecord disc, string dir, List<ManifestLine> manifest,
-                                               long sessionSpace, long occupiedBefore, MasterKey key, int session)
+                                               long sessionSpace, long occupiedBefore, long? limit, MasterKey key, int session)
     {
         disc.SetSession(session, DiscFiles.Write(dir, disc, manifest, key, c.Cat.Dir, session), BuildInfo.CreatedBy);   // the disc describes itself
         long programSpace = 0;                              // planned into the disc's room (DiscProgram.SpaceFor)
@@ -372,9 +379,10 @@ public sealed class StageCommand : ICommand
             if (DiscProgram.Write(dir) is { } missing) Console.WriteLine($"Note: left out of {DiscProgram.FolderName}: {missing}.");
             programSpace = DiscProgram.SpaceOf(dir);
         }
-        int dups = c.Arc.LinkDuplicates();                  // other files with identical content now point at this disc too
         long reserve = disc.Reserve ?? 0;
-        disc.OccupiedBytes = occupiedBefore + sessionSpace + programSpace + reserve;
+        long repairSpace = DiscRepair.Write(dir, session, limit - occupiedBefore - sessionSpace - programSpace - reserve);   // planned too
+        int dups = c.Arc.LinkDuplicates();                  // other files with identical content now point at this disc too
+        disc.OccupiedBytes = occupiedBefore + sessionSpace + programSpace + repairSpace + reserve;
         c.Cat.Save();
         if (c.Opt.Has("with-catalog"))                      // leave room for it in the blank discs' reserve
         {
@@ -383,7 +391,7 @@ public sealed class StageCommand : ICommand
         }
 
         long folderBytes = DiscSpace.Folder(dir);
-        if (folderBytes - sessionSpace - programSpace > reserve)   // the metadata outgrew the reserve
+        if (folderBytes - sessionSpace - programSpace - repairSpace > reserve)   // the metadata outgrew the reserve
         {
             disc.OccupiedBytes = occupiedBefore + folderBytes;
             c.Cat.Save();

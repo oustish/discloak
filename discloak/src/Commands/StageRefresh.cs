@@ -155,7 +155,11 @@ public static class StageRefresh
                 Directory.Move(Path.Combine(temp, DiscProgram.FolderName), programDir);
             }
             if (readmeOld) File.WriteAllText(readme, DiscFiles.Readme);
-            if (keyOld) File.Copy(catalogKey, keyFile, overwrite: true);
+            if (keyOld)
+            {
+                File.Copy(catalogKey, keyFile, overwrite: true);
+                if (Directory.Exists(Path.Combine(dir, DiscRepair.FolderName))) DiscRepair.WriteFor(dir, KeyFile.FileName);   // it belongs to the new file now
+            }
         }
         finally
         {
@@ -165,7 +169,7 @@ public static class StageRefresh
         // the space the disc takes, counted as stage counts it: packs, manifest, program and reserve - or the whole
         // folder, if its metadata came out larger than the reserve
         long folder = DiscSpace.Folder(dir);
-        long occupied = before + Math.Max(sessionSpace + Space(programDir) + (disc.Reserve ?? 0), folder);
+        long occupied = before + Math.Max(sessionSpace + Space(programDir) + DiscRepair.SpaceOf(dir) + (disc.Reserve ?? 0), folder);
         if (disc.OccupiedBytes != occupied)
         {
             disc.OccupiedBytes = occupied;

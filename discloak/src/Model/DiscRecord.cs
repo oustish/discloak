@@ -15,7 +15,8 @@ public class DiscRecord
     public long? Reserve { get; set; }             // part of that capacity deliberately left free
     public decimal? Cost { get; set; }             // price paid for this disc (blank, imported or existing)
 
-    public string? KeyId { get; set; }             // id of the master key its packs and manifests are encrypted with
+    public string? KeyId { get; set; }             // id of the master key of its latest session (since 0.15.0 a session uses the catalog's newest
+                                                   // key, so packs and manifests may have older ones: each names its own in its header)
     public List<string> Packs { get; set; } = new();   // SHA-256 of each pack file (pack n at index n - 1): 'verify' without a password
     public List<string> Manifests { get; set; } = new();   // SHA-256 of each session's manifest file (session n at index n - 1, "" = not known)
     public List<string> WrittenBy { get; set; } = new();   // the discloak build that staged each session (BuildInfo.CreatedBy; "" = not known)

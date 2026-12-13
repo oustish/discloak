@@ -34,13 +34,10 @@ public sealed class ScanDiscCommand : ICommand
         bool dry = c.Opt.Has("dry-run");
 
         // 1. which disc is this?
-        DiscInfo info;
-        try
-        {
-            info = JsonStore.ReadObject<DiscInfo>(Path.Combine(mount, DiscFiles.InfoName))
-                   ?? throw new UserException($"{mount} is not a discloak disc (no disc.json). Discs written without discloak cannot be recorded.");
-        }
-        catch (JsonException ex) { throw new UserException($"disc.json cannot be read: {ex.Message}"); }
+        if (DiscFiles.ReadInfo(mount) is not { } info)
+            throw new UserException(File.Exists(Path.Combine(mount, DiscFiles.InfoName))
+                ? $"disc.json in {mount} cannot be read."
+                : $"{mount} is not a discloak disc (no disc.json). Discs written without discloak cannot be recorded.");
         if (info.Unreadable() is { } why) throw new UserException($"{info.Label} cannot be read: {why}.");
         if (info.KeyId != null && !c.Keys.Contains(info.KeyId))
             throw new UserException($"{info.Label} is encrypted with a key this catalog does not have (key id {info.KeyId}). " + DiscFiles.OtherCatalogHint(mount));

@@ -47,6 +47,7 @@ Discs are recognised by their `disc.json`, whatever drive they are in.
 | `--source Photos` | only files of this location (alias) |
 | `--flat` | all files straight into the destination folder, without the alias/path folders |
 | `--overwrite` | replace files that already exist in the destination |
+| `--salvage` | keep what can be read of files that are damaged on every mounted disc ([below](#damaged-files)) |
 | `--disc DISC-0004` | the disc in `--mount` has no readable `disc.json`: tell discloak which disc it is |
 
 ## Restore everything
@@ -61,6 +62,25 @@ Then repeat with each disc it asks for. The query `*` matches all files. Use `--
 
 The current version (the content the source had at the last scan) if any disc has it. Otherwise the newest older
 version found on a live disc. Files that are on no surviving disc are listed at the end ("no surviving copy").
+
+## Damaged files
+
+A file with data in a damaged spot is taken from another mounted disc with a copy. If there is none, it is listed as
+FAILED and not written. To get what is left of it:
+
+```
+discloak restore D:\Recovered "holiday" --mount G:\ --salvage
+```
+
+- With two damaged copies on two mounted discs, what one lacks is taken from the other: usually that gives the whole
+  file back, checked against its hash.
+- Otherwise the file is written as `<name>.damaged`, with zeros where nothing could be read (the smallest piece is
+  1 MiB), and `<name>.damaged.txt` lists those places. Many formats survive that: a video skips, a disk image or an archive
+  loses the files in that spot.
+- A [compressed](Guide-Compression.md) file can only be unpacked up to the first damaged place.
+- A split file is joined from its parts as they are, also when the discs come one after another.
+
+The exit code stays 3, and the next `restore` without `--salvage` still tries to get the intact file.
 
 ## Split files
 

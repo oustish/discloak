@@ -1,4 +1,4 @@
-# Discloak – handoff notes (state as of 2026-12-13, version 0.14.0; called bdxl before 0.8.0)
+# Discloak – handoff notes (state as of 2026-12-13, version 0.15.0; called bdxl before 0.8.0)
 
 How to build, test, version and commit: [`../CONTRIBUTING.md`](../CONTRIBUTING.md). Changes per version:
 [`../CHANGELOG.md`](../CHANGELOG.md). License: PolyForm Shield 1.0.0 ([`../LICENSE.md`](../LICENSE.md),
@@ -6,6 +6,15 @@ How to build, test, version and commit: [`../CONTRIBUTING.md`](../CONTRIBUTING.m
 copied next to `discloak.exe` by publish (`Discloak.csproj`); `BuildInfo.Copyright`/`License` for `version`.
 
 ## Status
+- **Rotation, repair data, salvage (0.15.0):** `stage --append` and `restage` encrypt with `c.Key`, never the disc's own
+  key; `DiscRecord.KeyId` = the latest session's (`AppendSession.KeyIdBefore` for `discard`, and for verify while the
+  session is only staged). `DiscRepair` (`_repair/`): `Rs` data for the session's manifest, `discloak.key`, `disc.json`;
+  the same size whatever the manifest's (`PercentFor`), kept free by `MakePlan(repairSpace:)` unless something pending fits only
+  without it, written by `StageCommand.Finish` / restage only where it fits. Readers go through `KeyFile.ReadFrom`,
+  `DiscFiles.ReadInfo` and `ReadManifest`, which fall back to it; whoever rewrites one of the three files in a disc folder
+  calls `DiscRepair.WriteFor` (`StageRefresh`). `Salvage` (`restore --salvage`): the stored bytes chunk by chunk from every
+  mounted copy, holes left as zeros; the report `<name>.damaged.txt` is read back when the parts of a split file come
+  in several runs.
 - **What scan and stage did not take (0.14.0):** `FileRecord.Reread`: stage found other content under the same size and
   time (`SameAsScanned`), the next scan hashes the file again (`ScanCommand`, `SilentlyChanged`); saved also when
   nothing was staged (`SaveRereads`). Only real links are skipped (`ScanCommand.LinkTarget`), not every reparse point.
@@ -113,7 +122,7 @@ copied next to `discloak.exe` by publish (`Discloak.csproj`); `BuildInfo.Copyrig
 ```
 dotnet build -c Release
 dotnet publish -p:PublishProfile=win-x64   # single-file ../publish/discloak.exe (Properties/PublishProfiles/win-x64.pubxml)
-dotnet test ../Discloak.slnx -c Release   # from discloak/; 302 tests, about half a minute
+dotnet test ../Discloak.slnx -c Release   # from discloak/; 313 tests, about half a minute
 dotnet run -- help                 # all commands
 dotnet run -- <command> --help     # details
 dotnet run -- workflow             # sample session
@@ -190,7 +199,7 @@ stored for over aliases.
   lets `catalog backup verify/restore` run without unlocking (restore unlocks the right key file itself).
 - **Key ring:** `Catalog.Keys` / `Ctx.Keys` is the `KeyRing`; `Ctx.Key` = its current key (everything new is encrypted
   with it). Decryption finds the key by id (`FileCrypto.Decrypt(..., KeyRing)`, `CheckIntegrity` via the key id in
-  `catalog.hash.json`). Discs: `c.Keys.For(disc.KeyId)` for `--append` and `restage`; `Contains` for checks.
+  `catalog.hash.json`). Discs: `Contains(disc.KeyId)` for checks; what is written uses `c.Key` (since 0.15.0).
   `password change --rotate-key` adds a key, replaces the recovery key, writes `discloak.key` first, then re-saves the
   catalog and locks the agent (protocol 2 carries the ring; a stale ring is ignored: its current key id differs).
 - **Agent:** `CatalogSetup.Unlock` asks the agent first (`DISCLOAK_AGENT=off` skips it; the tests set that). The
@@ -234,8 +243,8 @@ stored for over aliases.
     Windows cache - and the hash takes the last attempt's bytes; `Reread` reports a read that came right late
     (`RE-READ` in verify and restore). `HashPack` does the same for a plain verify (whole pack, hash compared).
     `OpenFile` is the seam the tests use to fail reads on purpose.
-  - `DiscRecord.KeyId` = the master key's id. `stage --append` and `restage` refuse a disc whose key id is not the
-    catalog's; `restore` ignores such a mount; `scandisc`/`ReadManifest` explain it (`DiscFiles.OtherCatalogHint`).
+  - `DiscRecord.KeyId` = the master key's id. `stage --append` and `restage` refuse a disc whose key id the
+    catalog's ring does not have; `restore` ignores such a mount; `scandisc`/`ReadManifest` explain it (`DiscFiles.OtherCatalogHint`).
   - Manifest: `manifest.enc` / `manifest.sN.enc`, lines = `ManifestLine` (source, at, size, plainSize, sha256,
     modified, compression, part fields), padded with empty lines to whole `PackData` (`DiscFiles.SealManifest`).
   - `DiscInfo.Unreadable()`: a reader refuses a disc of another format or geometry. Tests use 8 × 8 KiB packs
@@ -342,15 +351,16 @@ initializer sets `DISCLOAK_PASSWORD` and `DISCLOAK_AGENT=off` and makes packs sm
 | `MasterKeyTests` | password/recovery envelopes, password change keeps the master key, envelopes bound to their catalog, `discloak.key` round trip, found under its old name `bdxl.key` and written under the new one (both: the new one wins; `MigrateName`), KDF limits, `BDXLENC2` round trips/another key/another purpose/tampering, recovery key checksum; key rings: rotation, an old envelope opens only the old keys, a `bdxl-key-1` file opens and is rewritten as a ring |
 | `AgentTests` | in-process server on its own pipe with a test clock: hand over / get / lock, idle time restarts with use, maximum, Win+L and sleep per catalog, other protocol, second agent refused, commands use the agent instead of the password |
 | `CompressionTests` | auto/on/off, a location that fits only compressed: scan counts, plan, stage at the counted size, verify, restore, restage at the recorded level, level and codec from the manifest (catalog and manifest record `codec`); a copy without a codec is zstd, an unknown codec is refused with its reason (restore, verify); recount on a new level, alias rename, clear |
-| `KeyRotationTests` | after a rotation: catalog under the new key, history still checks, old disc verified/restored via the ring, new disc on the new key, each disc's discloak.key opens only its keys (old password: old key only), leak simulation with `init --key-from`, append + restage keep the disc's key, a broken catalog is not rotated |
+| `KeyRotationTests` | after a rotation: catalog under the new key, history still checks, old disc verified/restored via the ring, new disc on the new key, each disc's discloak.key opens only its keys (old password: old key only), leak simulation with `init --key-from`, a session on an old disc and restage use the new key (packs of both on one disc; the old password does not open the new ones; discard puts the disc's key id back), packs taken over keep theirs, a broken catalog is not rotated |
 | `CatalogTests` | nothing readable in an encrypted catalog, file list split per location (unchanged parts not rewritten, stale parts removed, rollback), unsplit list read and split + too-old marker, compression, damage, HMAC against mixed saves + accept, snapshots (never `discloak.key`), pruning, rollback, `init` + wrong password, migration (history too, `--force`, interrupted), export/import, import wipes the export only once saved (`--keep`, refused folders, a failed import, a file held open: exit 2), password change + recovery key, `password check`, backup restore into empty/own/other catalog |
 | `EmptyFileTests` | an empty file and the copy after it at the same position: verify, scandisc, restore, restage (with and without a source), a disc an older restage spoiled is found, an empty file at a pack's end, no disc or session for empty files alone |
 | `CatalogLockTests` | a second changing command refused and reading ones not, no lost changes, a save over an unread one refused, verify waiting for another command and recording into what it left (or not, and saying so), a catalog without its key (nothing created over it, put back from a disc, the mirror), a save that fails leaves the catalog as it was, a file open elsewhere is waited for |
 | `ScanTests` | a file changed behind its time stamp: left out by stage, read again and named by the next scan, also when nothing was staged; unreadable files and links listed, exit codes |
+| `SalvageTests` | a disc with a damaged manifest, key file and disc.json still gives its catalog back; a replaced key file is not "repaired" to the old one; no repair data where a file or split part needs the room; its size; `--salvage`: zeros and the list of them, two damaged copies make one whole file, compressed files up to the damage, split files over several runs |
 | `OptionsTests`, `SizeTextTests` | argument parsing, flags, dates in UTC, sizes and money |
 | `EndToEndTests` | real commands via `Program.Main`: stage/verify/burn/restore, `cost report` and `discs` line up labels of any length, `version` (and `--version`) and the build every staged disc records (disc.json, the catalog, `discs`, kept by restage), discard gives numbers back down to the highest disc still in the catalog (burn the 4th: the next is the 5th; burn the 1st: the 2nd), what verify prints (what it checks, every file with `--deep` lined up as `OK`/`DAMAGED`, a damaged pack as soon as it is read), `verify --packs` (only those packs; with `--deep` whole files checked, partial ones decrypted; the advice to burn a damaged pack again; parsing), `verify --mark-burned` (only when everything checks out; refused with `--packs`; the advice for a burned disc), damaged copies recorded by verify (plain: every file in a damaged pack; `--deep`: only the failing ones) stop counting (pending again, status, find), stay marked on a repeat, lose the mark with a WARNING when read back intact (`--deep`, `--packs`), and restage clears them, a mark names its packs and goes once those read back right (`--packs 3` clears a file spanning packs 2-3), damage already in what was staged (catalog hash of a bad pack) is not cleared by reading the packs again, gets its own advice, and restage without --from clears it, `verify --files` reads only the matching files' packs (find shows them), a folder not in an optical drive is checked but nothing recorded (no marks set or cleared, `--mark-burned` refused) unless `--as-disc`, verify checks the disc's other files (each kind of damage found by a plain verify, with and without `--no-cache`, `_catalog` against its repair data), manifest hashes recorded by the first `--deep` verify of an older disc and the manifests compared with the catalog, progress lines of stage/restore/restage, of equally full discs the one with the largest file staged first, tiny files in one pack, a damaged pack (verify names it, restore loses only its file), restore from a copy on another disc, restage taking intact packs from the old disc and rebuilding the damaged one, restage without a source (refused / `--allow-partial`), sequential packing lays files onto the discs in Explorer order (`plan` shows each disc's stretch, `--packing` overrides the setting), copies never share a disc when the packing changes between runs, 1 vs 4 scan threads give the same catalog, moved files keep their record (also across separately scanned locations), split restore one drive at a time, lost + restage (same layout), hand-edited catalog |
 | `EncryptedDiscTests` | nothing on a disc shows names/hashes/counts, two discs with different files look alike, `discloak.key` + README + packs.sha256 + key ids on the disc, verify + restore, a lost catalog rebuilt with `init --key-from` + `scandisc` (wrong/no password refused; unverified until `verify`), plain discs refused, old and new discs across a password change, `_catalog` repaired without and restored with the password, standalone backup, restage keeps the layout, a disc of another key refused (restage, restore) |
-| `AppendTests` | only new/changed files in the session's packs (numbering continued), the session's manifest hash and build recorded (and dropped by discard), session manifest of its own (merged on the disc in session order), burn/verify/restore/scandisc of the merged disc, free space with reserve per session, discard of the session only (packs too), refusals, the disc's own key and nothing telling in the session, a disc of another key refused (catalog or `--mount`) |
+| `AppendTests` | only new/changed files in the session's packs (numbering continued), the session's manifest hash and build recorded (and dropped by discard), session manifest of its own (merged on the disc in session order), burn/verify/restore/scandisc of the merged disc, free space with reserve per session, discard of the session only (packs too), refusals, nothing telling in the session, a disc of another key refused (catalog or `--mount`) |
 | `CopiesTests` | per-location copies on different discs, never two on one disc, staged copies count for planning but only burned ones as made, lost discs, higher number of two locations, not onto an `--append` disc that holds it, split parts twice, end to end (stage, burn, restore from either disc, lost + restaged, alias rename) |
 | `MirrorTests` | an empty folder gets a copy that every save keeps in step (and opens as a catalog), without the mirror only read-only commands run (password change refused too), a missed save fixed by `mirror sync`, a damaged catalog taken back with `mirror restore` (also a listed-but-damaged file), a newer mirror, password change reaches the mirror, folder rules, `mirror none` while disconnected |
 

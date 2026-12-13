@@ -90,8 +90,22 @@ public sealed class KeyFile
     public static KeyFile? ReadFrom(string dir)
     {
         string path = PathIn(dir);
-        return File.Exists(path) ? Parse(File.ReadAllBytes(path), path) : null;
+        if (!File.Exists(path)) return DiscRepair.Read(dir, FileName) is { } lost ? Parse(lost, path) : null;
+        // on a disc with repair data (DiscRepair) a damaged key file is read as it was written - but a file that was replaced
+        // since (an older version's 'stage refresh', which does not know the repair data) is the one that counts
+        var repaired = DiscRepair.Read(dir, System.IO.Path.GetFileName(path)) is { } bytes ? Parse(bytes, path) : null;
+        if (repaired == null) return Parse(File.ReadAllBytes(path), path);
+        try
+        {
+            var direct = Parse(File.ReadAllBytes(path), path);
+            return direct.Password is { } d && repaired.Password is { } r && IsAnother(d, r) ? direct : repaired;
+        }
+        catch (Exception ex) when (ex is InvalidDataException or IOException) { return repaired; }
     }
+
+    /// <summary>Another envelope, not a damaged one: a new one has nothing in common with the one before, damage spares most of it.</summary>
+    static bool IsAnother(KeyEnvelope a, KeyEnvelope b) =>
+        !a.Salt.AsSpan().SequenceEqual(b.Salt) && !a.Nonce.AsSpan().SequenceEqual(b.Nonce) && !a.Wrapped.AsSpan().SequenceEqual(b.Wrapped);
 
     /// <summary>A discloak.key from its bytes (read by the caller from path). Throws InvalidDataException if it is not one.</summary>
     public static KeyFile Parse(byte[] utf8, string path)

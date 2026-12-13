@@ -12,7 +12,8 @@ Requirements:
 - the disc was burned without finalizing (closing) it;
 - your burning program can add a session that **continues the existing file system** ("multisession",
   "import previous session"). Otherwise the earlier files disappear from view;
-- the disc is encrypted with a key of this catalog (the session uses the disc's own key, even after a key rotation).
+- the disc is encrypted with a key of this catalog (the session itself uses the newest one,
+  so after a key rotation the old password does not open it).
 
 ## Steps
 

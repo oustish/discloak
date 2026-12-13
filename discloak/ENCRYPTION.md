@@ -144,6 +144,8 @@ plaintext catalog is migrated after confirmation (same code as `init`).
   then `catalog backup restore` the newest `_catalog`, or `scandisc` each disc. (Decided while building phase 2
   instead of a catalog-less `restore --mount`: every command keeps working on a catalog, and `scandisc`,
   `verify --deep` and `restore` need nothing special.) A newer disc's `discloak.key` holds the newer password.
+- Since 0.15.0 the manifest, `discloak.key` and `disc.json` have repair data in `_repair/` (`DiscRepair`; the `Rs` format of
+  catalog backups, over the stored bytes, so it shows nothing new but their hashes).
 - A disc whose key id is not the catalog's is refused by `stage --append` and `restage`; `restore` ignores its
   mount; `scandisc` explains how to read it (`init --key-from`).
 - `DiscRecord.KeyCheck`, `DiscPassword`, `KeyCache`, `BDXLENC1` are removed; a disc's key check is its key id.
@@ -222,8 +224,11 @@ existed, so the old layout was removed, not migrated.
   if there was one (the old one could not wrap the new key); `discloak.key` is written, then the catalog is saved under the
   new key. History versions and catalog backups keep the key they were made with; readers pick the key by id (file
   headers, `catalog.hash.json`'s key id, `DiscRecord.KeyId`), so a stop between the steps loses nothing.
-- New discs, catalog saves and backups use the current key. `stage --append` and `restage` use the disc's own key,
-  so every disc stays under one key. The agent holds the ring (protocol 2) and is locked after a rotation.
+- New discs, catalog saves and backups use the current key - and since 0.15.0 every session `stage --append` adds and
+  every pack `restage` rebuilds. (Until then both used the disc's own key, so that a disc stayed under one key; but then
+  a leaked old key opened files stored after the rotation.) A disc may hold packs and manifests of several keys: each
+  names its own in its header, `disc.json` and `DiscRecord.KeyId` name the latest session's. Packs that `restage --from`
+  copies keep theirs. The agent holds the ring (protocol 2) and is locked after a rotation.
 - Each disc carries the ring as of its staging, under that day's password: a leaked old password + an old disc opens
   only the keys up to then (that disc, older discs, their `_catalog` backups); the newest password + the newest disc
   opens everything. A burned disc cannot be re-keyed except by `restage` + burning it again.

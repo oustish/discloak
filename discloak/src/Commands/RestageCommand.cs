@@ -13,8 +13,10 @@ public sealed class RestageCommand : ICommand
 
         Where each pack comes from:
           - a --from folder (the old disc, a copy of it, or an interrupted restage), as it is, if its hash matches
-          - otherwise it is rebuilt from the current source files (where their hash still matches) and encrypted again with
-            the disc's own key; every rebuilt file is checked against its hash
+          - otherwise it is rebuilt from the current source files (where their hash still matches) and encrypted with the
+            catalog's newest key; every rebuilt file is checked against its hash
+        After 'password change --rotate-key', only a disc whose packs are all rebuilt (no --from) leaves the old key behind:
+        packs taken over keep the key they have. restage says how many do.
         Files that are ignored now are included: the disc is rebuilt the way it was. A disc with appended sessions is rebuilt
         as one folder with one manifest. The folder gets the program (_program, see 'stage --help') if the disc has room left
         for it - its layout is fixed - unless --without-program.
@@ -50,7 +52,7 @@ public sealed class RestageCommand : ICommand
         if (entries.Count == 0) throw new UserException($"The catalog has no files for {disc.Label}.");
         if (disc.KeyId != null && !c.Keys.Contains(disc.KeyId))
             throw new UserException($"{disc.Label} is encrypted with a key this catalog does not have (key id {disc.KeyId}).");
-        var key = c.Keys.For(disc.KeyId);   // rebuilt with the disc's own key, as it was
+        var key = c.Key;   // the newest, also for a disc from before a key rotation (each pack names its own)
         int packs = Math.Max(disc.Packs.Count, DiscFormat.PackOf(entries[^1].Copy.End - 1));
         var onSource = c.Cat.Files.Where(f => f.MissingSinceUtc == null && f.Sha256.Length > 0).ToLookup(f => f.Sha256, StringComparer.OrdinalIgnoreCase);
         var reuse = fromDirs.Select(d => (Dir: d, Progress: ReadProgress(d, disc.Label))).ToList();
@@ -70,7 +72,7 @@ public sealed class RestageCommand : ICommand
         var progress = new Progress(disc.Label, new Dictionary<int, string>());
         string writtenBy = string.Join(", ", disc.WrittenBy.Where(w => w.Length > 0).Distinct());   // named if it compressed differently
         var buffer = new byte[DiscFormat.PackData];
-        int copied = 0, rebuilt = 0, next = 0;   // next: first entry not yet behind the current pack
+        int copied = 0, olderKey = 0, rebuilt = 0, next = 0;   // next: first entry not yet behind the current pack
 
         try
         {
@@ -84,6 +86,7 @@ public sealed class RestageCommand : ICommand
                     hashes[p - 1] = sha!;
                     progress.Packs[p] = sha!;
                     copied++;
+                    if (DiscFormat.KeyIdOf(Path.Combine(dir, DiscFormat.PackPath(p))) != key.KeyId) olderKey++;
                     PackDone(p, "taken over");
                 }
                 else
@@ -182,9 +185,11 @@ public sealed class RestageCommand : ICommand
         var manifest = onDisc.Select(x => ManifestLine.For(x.Copy, x.File)).ToList();
         disc.Manifests = [DiscFiles.Write(dir, disc, manifest, key, c.Cat.Dir, session: 1)];
         disc.WrittenBy = [BuildInfo.CreatedBy];
-        if (!c.Opt.Has("without-program"))   // only where it fits: the packs keep their places
+        // the repair data and the program only where they fit: the packs keep their places
+        long used = packs * DiscFormat.PackOnDisc + DiscFiles.ManifestSpace(manifest) + (disc.Reserve ?? 0);
+        used += DiscRepair.Write(dir, session: 1, disc.Capacity - used);
+        if (!c.Opt.Has("without-program"))
         {
-            long used = packs * DiscFormat.PackOnDisc + DiscFiles.ManifestSpace(manifest) + (disc.Reserve ?? 0);
             if (disc.Capacity is long capacity && capacity - used >= DiscProgram.SpaceOnDisc())
             {
                 if (DiscProgram.Write(dir) is { } missing) Console.WriteLine($"Note: left out of {DiscProgram.FolderName}: {missing}.");
@@ -192,10 +197,13 @@ public sealed class RestageCommand : ICommand
             else Console.WriteLine($"Note: no {DiscProgram.FolderName} folder: " +
                                    (disc.Capacity == null ? "the disc's size is not known." : "the disc has no room left for it (its packs keep their places)."));
         }
-        disc.OccupiedBytes = Math.Max(packs * DiscFormat.PackOnDisc + DiscFiles.ManifestSpace(manifest) + (disc.Reserve ?? 0), DiscSpace.Folder(dir));
+        disc.OccupiedBytes = Math.Max(used, DiscSpace.Folder(dir));
         c.Arc.LinkDuplicates();
         c.Cat.Save();
         Console.WriteLine($"\n{disc.Label}: {onDisc.Count:N0} files in {packs:N0} packs ({copied:N0} taken over, {rebuilt:N0} rebuilt) in {dir}");
+        if (olderKey > 0)
+            Console.WriteLine($"{olderKey:N0} of the packs taken over are encrypted with an older key of this catalog, and stay so: whoever has that key " +
+                              "(a password from before the key rotation and an old disc) can read them. Without --from every pack is rebuilt with the newest key.");
         Console.WriteLine($"Burn it, then run:  burned {disc.Label}");
         return 0;
 

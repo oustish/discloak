@@ -68,6 +68,9 @@ You need the password (or the recovery key) and either a catalog backup or the d
 copy of Discloak: every disc staged since 0.9.0 carries the one that made it, `_program\discloak.exe`, which runs with
 nothing installed (run it from the disc, or copy it to a folder first).
 
+(A disc staged since 0.15.0 can have damage in its manifest, `discloak.key` or `disc.json` and still do all of this:
+`_repair\` on the disc rebuilds them as they are read.)
+
 ### With a catalog backup (best)
 
 The newest backup is usually on your newest disc (`stage --with-catalog`) or in a `catalog backup create` folder.
@@ -140,7 +143,8 @@ With [several copies](Guide-Copies.md) nothing is lost yet: `restore` takes the 
    discloak restore D:\Rescue "*" --mount G:\
    ```
    Only the parts of the packs each file needs are read, so a damaged spot costs only the files with data in it;
-   everything else is restored. Files with a copy on another mounted disc are taken from there.
+   everything else is restored. Files with a copy on another mounted disc are taken from there. For the files it lists
+   as FAILED, run it again with `--salvage`: it keeps [what can be read of them](Guide-Restoring.md#damaged-files).
 3. Mark the disc:
    ```
    discloak lost DISC-0005 --reason "unreadable"          (it may still turn up: 'found' undoes it)

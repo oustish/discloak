@@ -12,4 +12,5 @@ public class AppendSession
     public long UsedBytesBefore { get; set; }
     public long OccupiedBytesBefore { get; set; }
     public int PacksBefore { get; set; }
+    public string? KeyIdBefore { get; set; }       // (since 0.15.0) the disc's key before the session, which has the catalog's newest
 }

@@ -37,6 +37,7 @@ public class AppendTests : IDisposable
     static List<string> SessionFiles(int session, int from, int to, params string[] more) =>
         new[] { "README.txt", "discloak.key", "disc.json", DiscFiles.ManifestFor(session), DiscFiles.PackListName }
             .Concat(TestKeys.ProgramFiles.Select(f => $"{DiscProgram.FolderName}/{f.Name}"))
+            .Concat(new[] { "discloak.key", "disc.json", DiscFiles.ManifestFor(session) }.SelectMany(f => new[] { $"{DiscRepair.FolderName}/{f}.par", $"{DiscRepair.FolderName}/{f}.repair.json" }))
             .Concat(Enumerable.Range(from, to - from + 1).Select(DiscFormat.PackPath)).Concat(more).Order(StringComparer.Ordinal).ToList();
 
     /// <summary>One decrypted manifest file of a staged disc folder (default: the first session's).</summary>
@@ -59,10 +60,12 @@ public class AppendTests : IDisposable
 
     void Scan() => Assert.Equal(0, Discloak("scan", tmp.File("src"), "--name", "S"));
 
-    /// <summary>One 1 MB blank disc (reserve 100 KB), the source scanned, staged and burned as DISC-0001.</summary>
+    const int DiscSize = 1_300_000;
+
+    /// <summary>One blank disc of DiscSize (reserve 100 KB), the source scanned, staged and burned as DISC-0001.</summary>
     void FirstDisc(string reserve = "100KB", params string[] stageOptions)
     {
-        Assert.Equal(0, Discloak("blanks", "add", "1", "--size", "1MB", "--reserve", reserve));
+        Assert.Equal(0, Discloak("blanks", "add", "1", "--size", DiscSize.ToString(CultureInfo.InvariantCulture), "--reserve", reserve));
         Scan();
         Assert.Equal(0, Discloak(["stage", tmp.File("stg"), .. stageOptions]));
         Assert.Equal(0, Discloak("burned", "DISC-0001"));
@@ -148,13 +151,13 @@ public class AppendTests : IDisposable
         FirstDisc();
         var disc = Disc1;
         long ManifestSpace(string dir) => DiscSpace.OnDisc(new FileInfo(DiscFiles.Manifests(dir).Single().Path).Length);
-        // its packs, its manifest, its program folder, and the reserve
-        Assert.Equal(DiscFormat.PacksFor(300_000) * DiscFormat.PackOnDisc + ManifestSpace(DiscDir) + DiscProgram.SpaceOnDisc() + 100_000,
+        // its packs, its manifest, its program folder, its repair data, and the reserve
+        Assert.Equal(DiscFormat.PacksFor(300_000) * DiscFormat.PackOnDisc + ManifestSpace(DiscDir) + DiscProgram.SpaceOnDisc() + DiscRepair.SpaceOf(DiscDir) + 100_000,
                      disc.OccupiedBytes);
-        long free = 1_000_000 - disc.OccupiedBytes - 100_000;
+        long free = DiscSize - disc.OccupiedBytes - 100_000;
         Assert.Equal(free, AppendTarget.FreeFor(disc));
 
-        tmp.RandomFile("src/big.bin", (int)DiscFormat.Room(free - DiscProgram.SpaceOnDisc()) + 1, seed: 2);   // the session gets the program too
+        tmp.RandomFile("src/big.bin", (int)DiscFormat.Room(free - DiscProgram.SpaceOnDisc() - DiscRepair.SpaceOnDisc()) + 1, seed: 2);   // the session gets the program too
         Scan();
         Assert.Equal(2, Discloak("plan", "--append", "DISC-0001"));
         Assert.Equal(2, Discloak("stage", tmp.File("stg"), "--append", "DISC-0001"));
@@ -168,7 +171,7 @@ public class AppendTests : IDisposable
         Assert.Equal(SessionFiles(2, packs + 1, packs + DiscFormat.PacksFor(150_000)), FilesIn(Session2));
         var after = Disc1;
         Assert.Equal((2, disc.OccupiedBytes + DiscFormat.PacksFor(150_000) * DiscFormat.PackOnDisc + ManifestSpace(Session2)
-                         + DiscProgram.SpaceOnDisc() + 100_000),   // every session gets the program, and the reserve
+                         + DiscProgram.SpaceOnDisc() + DiscRepair.SpaceOf(Session2) + 100_000),   // every session gets the program, repair data and the reserve
                      (after.Sessions, after.OccupiedBytes));
         Assert.Contains(Cat().Files, f => f.RelPath == "big.bin" && f.Backups.Count == 0);   // still pending
     }

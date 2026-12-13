@@ -37,7 +37,7 @@ public sealed class PlanCommand : ICommand
     public int Run(Ctx c)
     {
         if (c.Opt.Get("append") is { } appendTo) return PlanAppend(c, appendTo);
-        var plan = c.Arc.MakePlan(c.Opt.Has("split"), programSpace: DiscProgram.SpaceFor(c.Opt), packing: Packing.For(c.Opt, c.Settings));
+        var plan = c.Arc.MakePlan(c.Opt.Has("split"), programSpace: DiscProgram.SpaceFor(c.Opt), packing: Packing.For(c.Opt, c.Settings), repairSpace: DiscRepair.SpaceOnDisc());
         Console.WriteLine($"Pending: {plan.PendingFiles:N0} file(s), {SizeText.Bytes(plan.PendingBytes)} bytes{plan.CopiesNote}");
         Console.WriteLine($"Packing: {Packing.Describe(plan.Packing)}");
         int splitFiles = plan.Pending.Where(p => p.IsPart).Select(p => p.File).Distinct().Count();
@@ -57,7 +57,8 @@ public sealed class PlanCommand : ICommand
 
         long program = DiscProgram.SpaceFor(c.Opt);
         Console.WriteLine($"Blank discs: {c.Cat.Blanks.Count} ({SizeText.Bytes(c.Cat.Blanks.Sum(b => b.Usable))} usable bytes)" +
-                          (program > 0 ? $"; {SizeText.Bytes(program)} bytes of each are kept for the program folder (--without-program: none)" : "") + "\n");
+                          (program > 0 ? $"; {SizeText.Bytes(program)} bytes of each are kept for the program folder (--without-program: none)" : "") +
+                          $"{(program > 0 ? " and" : ";")} {SizeText.Bytes(DiscRepair.SpaceOnDisc())} bytes for repair data\n");
         foreach (var bin in plan.Bins.Where(b => b.Pieces.Count > 0))
         {
             int parts = bin.Pieces.Count(p => p.IsPart);
@@ -96,7 +97,7 @@ public sealed class PlanCommand : ICommand
     static int PlanAppend(Ctx c, string label)
     {
         var target = AppendTarget.Open(c, label);
-        var plan = c.Arc.MakePlan(c.Opt.Has("split"), [target.AsBlank()], DiscProgram.SpaceFor(c.Opt), Packing.For(c.Opt, c.Settings));
+        var plan = c.Arc.MakePlan(c.Opt.Has("split"), [target.AsBlank()], DiscProgram.SpaceFor(c.Opt), Packing.For(c.Opt, c.Settings), DiscRepair.SpaceOnDisc());
         var bin = plan.Bins[0];
         Console.WriteLine($"Pending: {plan.PendingFiles:N0} file(s), {SizeText.Bytes(plan.PendingBytes)} bytes{plan.CopiesNote}");
         Console.WriteLine($"{target.Disc.Label}: {SizeText.Bytes(target.Free)} bytes free for files in session {target.Session} " +

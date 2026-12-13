@@ -63,7 +63,7 @@ public static class Rs
     static byte[] Encode(byte[][] blocks, int m, int blockSize)
     {
         var parity = new byte[m * blockSize];
-        for (int j = 0; j < m; j++)
+        Parallel.For(0, m, j =>
         {
             int off = j * blockSize;
             for (int i = 0; i < blocks.Length; i++)
@@ -72,8 +72,18 @@ public static class Rs
                 var src = blocks[i];
                 for (int x = 0; x < blockSize; x++) parity[off + x] ^= t[src[x]];
             }
-        }
+        });
         return parity;
+    }
+
+    /// <summary>How data of this length (over 0) is cut: block size, data blocks (200 at most) and repair blocks.</summary>
+    public static (int BlockSize, int Data, int Parity) Layout(long length, int pct)
+    {
+        long raw = Math.Max(4096, (length + MaxData - 1L) / MaxData);
+        int blockSize = (int)((raw + 4095) / 4096 * 4096);
+        int k = (int)((length + blockSize - 1) / blockSize);                    // <= 200
+        int m = Math.Clamp((int)Math.Ceiling(k * pct / 100.0), 2, 255 - k);     // k + m <= 255
+        return (blockSize, k, m);
     }
 
     public static RepairMeta Protect(string name, byte[] data, int pct, out byte[] parity)
@@ -85,11 +95,7 @@ public static class Rs
             return new RepairMeta(name, 0, fileHash, 0, 0, 0, Array.Empty<string>());
         }
 
-        long raw = Math.Max(4096, (data.Length + MaxData - 1L) / MaxData);
-        int blockSize = (int)((raw + 4095) / 4096 * 4096);
-        int k = (int)((data.Length + (long)blockSize - 1) / blockSize);          // <= 200
-        int m = Math.Clamp((int)Math.Ceiling(k * pct / 100.0), 2, 255 - k);       // k + m <= 255
-
+        var (blockSize, k, m) = Layout(data.Length, pct);
         var blocks = Split(data, k, blockSize);
         parity = Encode(blocks, m, blockSize);
 

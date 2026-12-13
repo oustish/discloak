@@ -28,6 +28,7 @@ public sealed class DiscardCommand : ICommand
             disc.Packs.RemoveRange(session.PacksBefore, disc.Packs.Count - session.PacksBefore);
             disc.DropSessionsFrom(session.Number);
             disc.Sessions = session.Number - 1;
+            disc.KeyId = session.KeyIdBefore ?? disc.KeyId;
             disc.PendingAppend = null;
             c.Cat.Save();
             Console.WriteLine($"{disc.Label}: session {session.Number} discarded; its files are pending again. " +
