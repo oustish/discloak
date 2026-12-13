@@ -63,14 +63,14 @@ public sealed class Archive
     }
 
     /// <summary>
-    /// Every copy stored on a disc, one per position in its data stream (in stream order), with the file it was stored
-    /// for (rather than an alias).
+    /// Every copy stored on a disc, one per place in its data stream (in stream order; an empty file before the copy that
+    /// starts where it lies), with the file it was stored for (rather than an alias).
     /// </summary>
     public List<(FileRecord File, BackupRef Copy)> CopiesOn(string label) =>
         cat.Files.SelectMany(f => f.Backups.Where(b => b.Disc == label).Select(b => (File: f, Copy: b)))
-           .GroupBy(x => x.Copy.At)
+           .GroupBy(x => x.Copy.Place)
            .Select(g => g.OrderBy(x => x.Copy.Alias).First())
-           .OrderBy(x => x.Copy.At)
+           .OrderBy(x => x.Copy.At).ThenBy(x => x.Copy.StoredSize)
            .ToList();
 
     public string NextBlankId()

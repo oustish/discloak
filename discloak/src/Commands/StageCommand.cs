@@ -88,14 +88,16 @@ public sealed class StageCommand : ICommand
         // largest: the fullest discs first (a half-empty one waits for more data); discs that are equally full to 0.1%
         // - as nearly all are - in the order of their largest file, so the largest pending file goes first.
         // sequential: the discs in the order of the sequence
-        var full = plan.Bins.Where(b => b.Pieces.Count > 0 && b.Used >= minFill * b.Usable);
+        // (a disc for nothing but empty files is not worth a blank: they go onto the next disc that has data)
+        var full = plan.Bins.Where(b => HasData(b) && b.Used >= minFill * b.Usable);
         var chosen = (plan.Packing == Packing.Sequential ? full
                 : full.OrderByDescending(b => (int)(1000.0 * b.Used / b.Usable)).ThenByDescending(b => b.Pieces.Max(p => p.Length)))
             .Take(maxDiscs).ToList();
         if (chosen.Count == 0)
         {
             if (plan.Pending.Count == 0) { Console.WriteLine("Nothing to stage: every file is backed up."); return 0; }
-            Console.WriteLine(plan.Bins.Any(b => b.Pieces.Count > 0)
+            if (plan.Pending.All(p => p.Length == 0)) { Console.WriteLine(OnlyEmpty(plan.Pending.Count)); return 2; }
+            Console.WriteLine(plan.Bins.Any(HasData)
                 ? "Nothing staged: no blank disc would be full enough (see --min-fill)."
                 : "Nothing staged: the pending files do not fit on any registered blank disc (see 'plan').");
             return 2;
@@ -174,6 +176,7 @@ public sealed class StageCommand : ICommand
             Console.WriteLine($"Nothing staged: none of the pending files fits into the free space of {disc.Label}.");
             return 2;
         }
+        if (!HasData(bin)) { Console.WriteLine(OnlyEmpty(bin.Pieces.Count)); return 2; }
         if (plan.Unplaced.Count > 0)
             Console.WriteLine($"Note: {plan.Unplaced.Count:N0} pending file(s) do not fit and stay pending.");
 
@@ -227,15 +230,22 @@ public sealed class StageCommand : ICommand
         return 0;
     }
 
+    static bool HasData(Bin b) => b.Pieces.Any(p => p.Length > 0);
+
+    static string OnlyEmpty(int count) =>
+        $"Nothing staged: only {count:N0} empty file(s) to store here. They go onto the next disc that has data.";
+
     /// <summary>
     /// Lays each piece into the disc's data stream (new packs in dir, after the disc's packs so far), checks what was
     /// read against the catalog and records it on the disc. A piece that changed since the scan or cannot be read is
     /// left out (the space it took in its pack stays unused). The last pack is filled up and the packs' hashes are
-    /// added to the disc. Returns the manifest lines of the stored copies.
+    /// added to the disc. Returns the manifest lines of the stored copies. If not one byte was stored, nothing is recorded
+    /// (not the empty files either: there would be no pack, and nothing to burn).
     /// </summary>
     static List<ManifestLine> StorePieces(DiscRecord disc, string dir, IEnumerable<Piece> pieces, MasterKey key, Settings settings)
     {
         var manifest = new List<ManifestLine>();
+        var added = new List<(FileRecord File, BackupRef Copy)>();
         var list = pieces.ToList();
         var meter = new ProgressMeter(list.Sum(p => p.Length));
         Console.WriteLine($"{disc.Label}: {list.Count:N0} file(s), {SizeText.Bytes(meter.Total)} bytes to store in {dir}");
@@ -298,6 +308,7 @@ public sealed class StageCommand : ICommand
                 copy.PartSha256 = plainHash;
             }
             f.Backups.Add(copy);
+            added.Add((f, copy));
             disc.FileCount++;
             disc.UsedBytes += stored;
             manifest.Add(ManifestLine.For(copy, f));
@@ -306,6 +317,12 @@ public sealed class StageCommand : ICommand
         meter.Clear();
         packs.Finish();
         disc.Packs.AddRange(packs.Written.Select(w => w.Sha256));
+        if (added.All(a => a.Copy.StoredSize == 0))
+        {
+            foreach (var (f, copy) in added) f.Backups.Remove(copy);
+            disc.FileCount -= added.Count;
+            manifest.Clear();
+        }
         return manifest;
     }
 

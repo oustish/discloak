@@ -100,8 +100,8 @@ public sealed class VerifyCommand : ICommand
         if (filesText != null)   // --files: the packs of the matching files' copies on this disc
         {
             var places = c.Cat.Files.Where(f => Archive.Matches(f, filesText))
-                .SelectMany(f => f.Backups.Where(b => b.Disc == disc.Label)).Select(b => b.At).ToHashSet();
-            var hits = copies.Where(x => places.Contains(x.Copy.At)).ToList();
+                .SelectMany(f => f.Backups.Where(b => b.Disc == disc.Label)).Select(b => b.Place).ToHashSet();
+            var hits = copies.Where(x => places.Contains(x.Copy.Place)).ToList();
             if (hits.Count == 0) throw new UserException($"No file matching '{filesText}' has a copy on {disc.Label} ('find {filesText}' shows where they are).");
             var filePacks = hits.SelectMany(x => PacksOf(x.Copy)).Where(p => p <= (deep ? discPacks : disc.Packs.Count)).ToList();
             if (filePacks.Count == 0) throw new UserException($"The files matching '{filesText}' have no data on {disc.Label} (empty files).");
@@ -165,9 +165,9 @@ public sealed class VerifyCommand : ICommand
 
         int badFiles = 0, partly = 0;
         var damagedFiles = new List<string>();
-        var damageAt = new Dictionary<long, Damage>();   // copies (by place) found damaged: why, and which packs
-        var intactAt = new HashSet<long>();              // copies checked intact as a whole by --deep
-        var deepDamage = new List<(long At, string Why, int[] Packs)>();   // --deep: judged once every pack is read
+        var damageAt = new Dictionary<Place, Damage>();   // copies (by place) found damaged: why, and which packs
+        var intactAt = new HashSet<Place>();              // copies checked intact as a whole by --deep
+        var deepDamage = new List<(Place At, string Why, int[] Packs)>();   // --deep: judged once every pack is read
         if (!deep)
         {
             int first = 0;   // the first copy that does not end before the pack being read
@@ -233,10 +233,10 @@ public sealed class VerifyCommand : ICommand
                     {
                         badFiles++;
                         damagedFiles.Add($"{what}  ({damage})");
-                        deepDamage.Add((copy.At, damage, whole ? Enumerable.Range(firstPack, lastPack - firstPack + 1).ToArray()
+                        deepDamage.Add((copy.Place, damage, whole ? Enumerable.Range(firstPack, lastPack - firstPack + 1).ToArray()
                                                                : only!.GetViewBetween(firstPack, lastPack).ToArray()));
                     }
-                    else if (whole) intactAt.Add(copy.At);
+                    else if (whole) intactAt.Add(copy.Place);
                     meter.WriteLine(damage == null ? $"  OK       {what}" : $"  DAMAGED  {what}: {damage}");
                 }
                 reading = "packs that hold no file (padding)";
@@ -256,7 +256,7 @@ public sealed class VerifyCommand : ICommand
                 var inBad = PacksOf(copy).Where(badPacks.ContainsKey).ToList();
                 if (inBad.Count == 0) continue;
                 damagedFiles.Add(Describe(file, copy));
-                damageAt[copy.At] = new Damage(badPacks[inBad[0]], inBad, AsStaged: false);
+                damageAt[copy.Place] = new Damage(badPacks[inBad[0]], inBad, AsStaged: false);
             }
         // --deep: a file whose packs all read back exactly as staged, and that still failed, was damaged when it was
         // staged - reading its packs again cannot clear that; otherwise the packs that did not read back as staged
@@ -401,24 +401,24 @@ public sealed class VerifyCommand : ICommand
     /// wearing disc. Aliases (other files with the same stored copy) share its place, and its mark. Returns whether
     /// anything changed.
     /// </summary>
-    static bool RecordDamage(Ctx c, DiscRecord disc, Dictionary<long, Damage> damageAt, HashSet<long> intactAt, HashSet<int> okPacks)
+    static bool RecordDamage(Ctx c, DiscRecord disc, Dictionary<Place, Damage> damageAt, HashSet<Place> intactAt, HashSet<int> okPacks)
     {
         var now = DateTime.UtcNow;
-        var marked = new HashSet<long>();
+        var marked = new HashSet<Place>();
         var cleared = new List<string>();
-        var keptAsStaged = new HashSet<long>();
+        var keptAsStaged = new HashSet<Place>();
         bool changed = false;
         foreach (var f in c.Cat.Files)
             foreach (var b in f.Backups.Where(b => b.Disc == disc.Label))
             {
-                if (damageAt.TryGetValue(b.At, out var found))
+                if (damageAt.TryGetValue(b.Place, out var found))
                 {
-                    if (!b.IsDamaged) { b.DamagedUtc = now; marked.Add(b.At); }
+                    if (!b.IsDamaged) { b.DamagedUtc = now; marked.Add(b.Place); }
                     // damage already in what was staged stays known as such; packs found right this time drop out
                     bool asStaged = b.DamagedAsStaged || found.AsStaged;
                     var packs = asStaged && !b.DamagedAsStaged ? found.Packs
                         : (b.DamagedPacks ?? []).Where(p => !okPacks.Contains(p)).Union(found.Packs).Order().ToList();
-                    changed |= b.Damage != found.Why || b.DamagedAsStaged != asStaged || !(b.DamagedPacks ?? []).SequenceEqual(packs) || marked.Contains(b.At);
+                    changed |= b.Damage != found.Why || b.DamagedAsStaged != asStaged || !(b.DamagedPacks ?? []).SequenceEqual(packs) || marked.Contains(b.Place);
                     (b.Damage, b.DamagedAsStaged, b.DamagedPacks) = (found.Why, asStaged, packs);
                 }
                 else if (b.IsDamaged && Intact(b))
@@ -427,14 +427,14 @@ public sealed class VerifyCommand : ICommand
                     (b.DamagedUtc, b.Damage, b.DamagedPacks, b.DamagedAsStaged) = (null, null, null, false);
                     changed = true;
                 }
-                else if (b.IsDamaged && b.DamagedAsStaged && PacksOf(b).All(okPacks.Contains)) keptAsStaged.Add(b.At);
+                else if (b.IsDamaged && b.DamagedAsStaged && PacksOf(b).All(okPacks.Contains)) keptAsStaged.Add(b.Place);
             }
 
         // a mark goes when --deep checked the whole copy intact, or (damage from reading, not from staging) when the
         // packs that read back wrong read back as the catalog has them; a mark from before 0.12.0 names no packs: all
         // of the copy's packs then
         bool Intact(BackupRef b) =>
-            intactAt.Contains(b.At) ||
+            intactAt.Contains(b.Place) ||
             !b.DamagedAsStaged && (b.DamagedPacks is { Count: > 0 } packs ? packs : PacksOf(b)).All(okPacks.Contains) && PacksOf(b).Any();
         if (damageAt.Count > 0)
             Console.WriteLine(marked.Count > 0
@@ -585,8 +585,8 @@ public sealed class VerifyCommand : ICommand
         bool recorded = false;
         if (deep && allIntact && sessions.Count > 0)
         {
-            var onDisc = DiscFiles.Merge(sessions).ToDictionary(l => l.At);
-            var inCatalog = copies.ToDictionary(x => x.Copy.At, x => x.Copy);
+            var onDisc = DiscFiles.Merge(sessions).ToDictionary(l => l.Place);
+            var inCatalog = copies.ToDictionary(x => x.Copy.Place, x => x.Copy);
             int onlyDisc = onDisc.Keys.Count(at => !inCatalog.ContainsKey(at)), onlyCatalog = inCatalog.Keys.Count(at => !onDisc.ContainsKey(at));
             int differ = onDisc.Count(kv => inCatalog.TryGetValue(kv.Key, out var copy) && !Same(kv.Value, copy));
             var what = new List<string>();

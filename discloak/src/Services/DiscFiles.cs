@@ -101,15 +101,15 @@ public static class DiscFiles
         catch (JsonException ex) { throw new InvalidDataException($"its lines cannot be read ({ex.Message})"); }
     }
 
-    /// <summary>The sessions' manifests as one list: a later line at the same place in the stream replaces an earlier one.</summary>
+    /// <summary>The sessions' manifests as one list: a later line at the same place in the stream replaces an earlier one (see Place).</summary>
     public static List<ManifestLine> Merge(IEnumerable<List<ManifestLine>> sessions)
     {
         var lines = new List<ManifestLine>();
-        var at = new Dictionary<long, int>();   // position in the stream -> index in lines
+        var at = new Dictionary<Place, int>();   // place in the stream -> index in lines
         foreach (var line in sessions.SelectMany(s => s))
         {
-            if (at.TryGetValue(line.At, out int i)) lines[i] = line;
-            else { at[line.At] = lines.Count; lines.Add(line); }
+            if (at.TryGetValue(line.Place, out int i)) lines[i] = line;
+            else { at[line.Place] = lines.Count; lines.Add(line); }
         }
         return lines;
     }
