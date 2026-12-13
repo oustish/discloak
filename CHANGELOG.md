@@ -4,6 +4,26 @@ What changed in each version of Discloak, called **bdxl** before 0.8.0 (the entr
 name). Versions are `major.minor.patch`; see [CONTRIBUTING.md](CONTRIBUTING.md#versions) for what raises which part.
 `discloak version` shows the version of an exe.
 
+## 0.14.0 - 2026-12-13
+
+`scan` and `stage` say what they did not take. Scripts: both can now end with **exit code 2** where they ended with 0.
+
+- **A file whose content changed while its size and time did not** (a VeraCrypt container, by default, or a file damaged on
+  the source drive) sent you in circles: `stage` left it out and said to scan again, and `scan` found it unchanged. Now
+  `stage` remembers it (new optional field `reread`) and the next `scan` reads it again, without `--full`. `scan` names
+  such files in a WARNING: if you did not change them, the version on the disc may be the good one. A plain scan still
+  cannot see such a change by itself: run `scan --full` now and then.
+- `stage` ends with exit code 2 when it left files out, and says how many.
+- `scan` lists the files and folders it could not read at the end, and then ends with exit code 2.
+- `scan` lists links and junctions, which it does not follow: before, it skipped them without a word. What is not really
+  a link but carries the same mark in Windows (cloud files, deduplicated drives) is now read like any other file.
+- `find`, `restore` and `verify --files` look for a hash only from 6 characters on. `restore D:\out ad` also took
+  every file whose hash happens to start with `ad`, about one in 256.
+- **Passphrases**: a new password can also be 20 characters or more, 8 of them different, without capitals, digits or
+  special characters (`correct horse battery staple`).
+- `restage` tells a source file that changed from one that this version only compresses to another size than the version that wrote the
+  disc, and names that version. (No version so far does; a test now watches the compressed bytes.)
+
 ## 0.13.1 - 2026-12-13
 
 Fixes for ways to lose data. Two of them need something from you, see **Check** below.

@@ -24,7 +24,7 @@ public sealed class StageCommand : ICommand
                                     and the licenses, so the disc can be read with nothing else; plan keeps room for it
           _catalog/                 with --with-catalog: a catalog backup with repair data
         Every file is checked against its hash as it is read. A file that changed since 'scan' or cannot be read is left out;
-        the space it took in its pack stays unused.
+        the space it took in its pack stays unused, and stage ends with exit code 2.
 
         Options:
           --max-discs N      stage up to N discs (default 1): the fullest first; of discs equally full (to 0.1%), the one with
@@ -105,10 +105,11 @@ public sealed class StageCommand : ICommand
         if (plan.Unplaced.Count > 0)
             Console.WriteLine($"Note: {plan.Unplaced.Count:N0} pending file(s) do not fit on the registered blank discs (see 'plan').\n");
 
-        int overfull = 0;
+        int overfull = 0, leftOut = 0;
         for (int n = 0; n < chosen.Count; n++)
         {
             var bin = chosen[n];
+            int labelCounter = c.Settings.LabelCounter;
             string label = c.Arc.NextLabel();
             string dir = Path.Combine(destDir, label);
             if (Directory.Exists(dir)) throw new UserException($"Folder already exists: {dir}");
@@ -119,7 +120,8 @@ public sealed class StageCommand : ICommand
                 Capacity = bin.Blank.Capacity, Reserve = bin.Blank.Reserve, Cost = bin.Blank.Cost, KeyId = c.Key.KeyId
             };
             c.Cat.Discs.Add(disc);
-            var manifest = StorePieces(disc, dir, bin.Pieces, c.Key, c.Settings);
+            var manifest = StorePieces(disc, dir, bin.Pieces, c.Key, c.Settings, out int left);
+            leftOut += left;
             bool cutShort = Interrupt.Requested;
             int notStarted = chosen.Count - n - 1;
 
@@ -128,6 +130,8 @@ public sealed class StageCommand : ICommand
                 c.Cat.Discs.Remove(disc);
                 if (Directory.Exists(dir)) Directory.Delete(dir, true);
                 Console.WriteLine($"{label}: nothing could be staged.");
+                c.Settings.LabelCounter = labelCounter;
+                SaveRereads(c, bin.Pieces);
                 if (cutShort) return Stopped($"Nothing was staged on {label}.", notStarted + 1);
                 continue;
             }
@@ -155,7 +159,8 @@ public sealed class StageCommand : ICommand
         }
 
         Console.WriteLine("\nBurn each staged folder, then run:  burned <label>   (and optionally: verify <label> <mountPath>)");
-        return overfull > 0 ? 2 : 0;
+        PrintLeftOut(leftOut);
+        return overfull + leftOut > 0 ? 2 : 0;
     }
 
     /// <summary>stage --append: the pending files that fit go into one more session of a burned disc.</summary>
@@ -193,7 +198,7 @@ public sealed class StageCommand : ICommand
         };
         disc.PendingAppend = session;
         disc.Sessions = session.Number;
-        var manifest = StorePieces(disc, dir, bin.Pieces, key, c.Settings);   // its packs continue the disc's numbering
+        var manifest = StorePieces(disc, dir, bin.Pieces, key, c.Settings, out int leftOut);   // its packs continue the disc's numbering
         bool cutShort = Interrupt.Requested;
 
         if (disc.FileCount == session.FileCountBefore)
@@ -203,6 +208,7 @@ public sealed class StageCommand : ICommand
             disc.Packs.RemoveRange(session.PacksBefore, disc.Packs.Count - session.PacksBefore);
             if (Directory.Exists(dir)) Directory.Delete(dir, true);
             Console.WriteLine($"{disc.Label}: nothing could be staged.");
+            SaveRereads(c, bin.Pieces);
             return cutShort ? Stopped($"Nothing was staged for {disc.Label}.", 0) : 2;
         }
 
@@ -227,7 +233,19 @@ public sealed class StageCommand : ICommand
                            $"'discard {disc.Label}' and append again.\n\nBurn the folder onto {disc.Label} as its next session, then run:  burned {disc.Label}", 0);
         Console.WriteLine($"\nBurn the folder onto {disc.Label} as its next session - the burning program must continue the disc's " +
                           $"file system (multisession / import previous session) - then run:  burned {disc.Label}");
-        return 0;
+        PrintLeftOut(leftOut);
+        return leftOut > 0 ? 2 : 0;
+    }
+
+    static void PrintLeftOut(int count)
+    {
+        if (count > 0) Console.WriteLine($"\n{count:N0} planned file(s) were left out (see above) and stay pending: run 'scan', then stage again.");
+    }
+
+    /// <summary>Nothing was staged, so nothing is saved but this: which files the next scan has to read again.</summary>
+    static void SaveRereads(Ctx c, List<Piece> pieces)
+    {
+        if (pieces.Any(p => p.File.Reread)) c.Cat.Save();
     }
 
     static bool HasData(Bin b) => b.Pieces.Any(p => p.Length > 0);
@@ -240,10 +258,11 @@ public sealed class StageCommand : ICommand
     /// read against the catalog and records it on the disc. A piece that changed since the scan or cannot be read is
     /// left out (the space it took in its pack stays unused). The last pack is filled up and the packs' hashes are
     /// added to the disc. Returns the manifest lines of the stored copies. If not one byte was stored, nothing is recorded
-    /// (not the empty files either: there would be no pack, and nothing to burn).
+    /// (not the empty files either: there would be no pack, and nothing to burn). leftOut: pieces that could not be stored.
     /// </summary>
-    static List<ManifestLine> StorePieces(DiscRecord disc, string dir, IEnumerable<Piece> pieces, MasterKey key, Settings settings)
+    static List<ManifestLine> StorePieces(DiscRecord disc, string dir, IEnumerable<Piece> pieces, MasterKey key, Settings settings, out int leftOut)
     {
+        leftOut = 0;
         var manifest = new List<ManifestLine>();
         var added = new List<(FileRecord File, BackupRef Copy)>();
         var list = pieces.ToList();
@@ -262,11 +281,18 @@ public sealed class StageCommand : ICommand
                 meter.Done += p.Length;
                 meter.WriteLine($"  [{StatusLine.Count(n, list.Count)}  {meter.Rate()}] {p.Name}{text}");
             }
-            const string Changed = ": changed since last scan - not staged. Re-run 'scan'.";
+            // not what scan hashed: usually its size or time say so, and the next scan reads it again. If they do not, it has
+            // to be told to: a program that keeps the time (VeraCrypt does), or the source drive returns other bytes
+            string Changed()
+            {
+                if (p.IsPart || !SameAsScanned(src, f)) return ": changed since last scan - not staged. Re-run 'scan'.";
+                f.Reread = true;
+                return ": its content is not what 'scan' read, although its size and time are the same - not staged. The next 'scan' reads it again.";
+            }
 
             // a part cannot be checked against the whole file's hash, so the source must be exactly as scanned
             // (same size and time - the rule 'scan' uses), before and after the copy
-            if (p.IsPart && !SameAsScanned(src, f)) { Done(Changed); continue; }
+            if (p.IsPart && !SameAsScanned(src, f)) { Done(Changed()); leftOut++; continue; }
 
             long at = packs.Position;
             string plainHash;
@@ -287,15 +313,17 @@ public sealed class StageCommand : ICommand
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 Done($": FAILED: {ex.Message}");
+                leftOut++;
                 continue;
             }
             catch (StoredForm.TooLargeException)
             {
-                Done(Changed);
+                Done(Changed());
+                leftOut++;
                 continue;
             }
 
-            if (p.IsPart ? !SameAsScanned(src, f) : !Hashing.SameHash(plainHash, f.Sha256)) { Done(Changed); continue; }
+            if (p.IsPart ? !SameAsScanned(src, f) : !Hashing.SameHash(plainHash, f.Sha256)) { Done(Changed()); leftOut++; continue; }
 
             var copy = new BackupRef
             {

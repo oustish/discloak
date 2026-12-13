@@ -257,8 +257,11 @@ public class ArchiveTests
         f.Backups.Add(new BackupRef { Disc = "D1", At = 0, Sha256 = "123456" });   // an older version on a disc
 
         Assert.True(Archive.Matches(f, "S/photos/2020"));
-        Assert.True(Archive.Matches(f, "abcd"));
-        Assert.True(Archive.Matches(f, "1234"));
+        Assert.True(Archive.Matches(f, "abcdef"));
+        Assert.True(Archive.Matches(f, "123456"));
+        Assert.False(Archive.Matches(f, "abcde"));      // too short for a hash: every 16th ... 1,000,000th file would match
+        Assert.False(Archive.Matches(f, "ad"));
+        Assert.True(Archive.Matches(f, "a."));          // a path still matches with any part of it
         Assert.False(Archive.Matches(f, "D1"));
         Assert.True(Archive.Matches(f, "*"));
     }

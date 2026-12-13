@@ -68,6 +68,7 @@ public sealed class RestageCommand : ICommand
         var failed = new HashSet<BackupRef>();                     // pieces that could not be rebuilt
         var rebuiltIn = new Dictionary<int, List<BackupRef>>();    // rebuilt pack -> the pieces in it
         var progress = new Progress(disc.Label, new Dictionary<int, string>());
+        string writtenBy = string.Join(", ", disc.WrittenBy.Where(w => w.Length > 0).Distinct());   // named if it compressed differently
         var buffer = new byte[DiscFormat.PackData];
         int copied = 0, rebuilt = 0, next = 0;   // next: first entry not yet behind the current pack
 
@@ -92,7 +93,7 @@ public sealed class RestageCommand : ICommand
                     {
                         if (failed.Contains(copy)) continue;
                         if (copy.Compression > 0 && Compression.Unreadable(copy.Codec) is { } why) { Fail(copy, file, why); continue; }
-                        if (!sources.TryGetValue(copy, out var source)) sources[copy] = source = PieceSource.Open(copy, onSource);
+                        if (!sources.TryGetValue(copy, out var source)) sources[copy] = source = PieceSource.Open(copy, onSource, writtenBy);
                         if (source == null) { Fail(copy, file, "no source file with identical content"); continue; }
                         long from = Math.Max(copy.At, start), to = Math.Min(copy.End, end);
                         try { source.Read(from - copy.At, buffer.AsSpan((int)(from - start), (int)(to - from))); }
@@ -260,16 +261,18 @@ public sealed class RestageCommand : ICommand
         byte[] pending = [];
         int pendingAt;
         long position, plainRead;   // stored bytes handed out; plaintext bytes read
+        readonly string writtenBy;
 
-        PieceSource(BackupRef copy, FileStream input)
+        PieceSource(BackupRef copy, FileStream input, string writtenBy)
         {
             this.copy = copy;
+            this.writtenBy = writtenBy;
             this.input = input;
             if (copy.Compression > 0) zstd = new ZstdSharp.Compressor(copy.Compression);
         }
 
         /// <summary>A source for the copy: the first source file with its content that is still as scanned (null = none).</summary>
-        public static PieceSource? Open(BackupRef copy, ILookup<string, FileRecord> onSource)
+        public static PieceSource? Open(BackupRef copy, ILookup<string, FileRecord> onSource, string writtenBy)
         {
             foreach (var f in onSource[copy.Sha256].OrderByDescending(f => SameAsScanned(f)))
             {
@@ -277,7 +280,7 @@ public sealed class RestageCommand : ICommand
                 {
                     var input = new FileStream(Path.Combine(f.Root, f.RelPath), FileMode.Open, FileAccess.Read, FileShare.Read, StoredForm.Block, FileOptions.SequentialScan);
                     input.Seek(copy.Offset, SeekOrigin.Begin);
-                    return new PieceSource(copy, input);
+                    return new PieceSource(copy, input, writtenBy);
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
             }
@@ -297,7 +300,7 @@ public sealed class RestageCommand : ICommand
             Skip(offset - position);
             while (target.Length > 0)
             {
-                if (pendingAt == pending.Length && !NextBlock()) throw new InvalidDataException("the source file is shorter than the copy");
+                if (pendingAt == pending.Length && !NextBlock()) throw new InvalidDataException(OtherLength("shorter"));
                 int n = Math.Min(target.Length, pending.Length - pendingAt);
                 pending.AsSpan(pendingAt, n).CopyTo(target);
                 pendingAt += n;
@@ -310,7 +313,7 @@ public sealed class RestageCommand : ICommand
         {
             while (bytes > 0)
             {
-                if (pendingAt == pending.Length && !NextBlock()) throw new InvalidDataException("the source file is shorter than the copy");
+                if (pendingAt == pending.Length && !NextBlock()) throw new InvalidDataException(OtherLength("shorter"));
                 int n = (int)Math.Min(bytes, pending.Length - pendingAt);
                 pendingAt += n;
                 position += n;
@@ -337,8 +340,25 @@ public sealed class RestageCommand : ICommand
         {
             try { Skip(copy.StoredSize - position); }
             catch (InvalidDataException ex) { return ex.Message; }
-            if (pendingAt != pending.Length || NextBlock()) return "the source file is longer than the copy";
+            if (pendingAt != pending.Length || NextBlock()) return OtherLength("longer");
             return Hashing.SameHash(Convert.ToHexString(hash.GetHashAndReset()), copy.ContentSha256) ? null : "the source file's content differs";
+        }
+
+        /// <summary>
+        /// The source gives more or fewer stored bytes than the copy has. If its content is right all the same, the zstd in this
+        /// build compresses it to another size than the one that wrote the disc: not the file's fault, and the way out is
+        /// another one.
+        /// </summary>
+        string OtherLength(string how)
+        {
+            if (zstd != null)
+            {
+                while (NextBlock()) { }
+                if (plainRead == copy.Length && Hashing.SameHash(Convert.ToHexString(hash.GetCurrentHash()), copy.ContentSha256))
+                    return "the source file is right, but this version of discloak compresses it to another size than the one that wrote the disc" +
+                           $" ({(writtenBy.Length > 0 ? writtenBy : "not recorded")}). Use that version (it is on the disc, in {DiscProgram.FolderName}), or --from with a copy of the disc";
+            }
+            return $"the source file is {how} than the copy";
         }
 
         public void Dispose()

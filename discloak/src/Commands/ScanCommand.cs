@@ -20,6 +20,9 @@ public sealed class ScanCommand : ICommand
             and nothing in it is marked as missing
           - a missing file whose identical content turns up under another path counts as moved or renamed: its entry (its
             copies on discs, its history) moves to the new path
+          - a file whose content changed while its size and time did not is named in a warning. Only a file that is read again
+            shows that: one 'stage' found changed, or every file with --full
+          - links and junctions are not followed, so what they point to is not backed up here; they are counted and listed
           - files matching an ignore rule ('ignore') are catalogued as ignored: not hashed, never staged
           - for files that will be stored compressed ('compression'), the same read counts the exact size of their compressed
             copy, so 'plan' and 'stage' fill discs exactly. When a location's compression setting changes, its unchanged files
@@ -28,7 +31,9 @@ public sealed class ScanCommand : ICommand
         Options:
           --name <alias>   the folder's name on discs and in the catalog (default: the folder name)
           --threads N      hash with N threads (default: the setting default-threads, 1)
-          --full           ignore size and time: hash everything again
+          --full           ignore size and time: hash everything again. Worth doing now and then: it also finds files changed by
+                           programs that keep the time (VeraCrypt containers, unless told otherwise) and files damaged on
+                           the source drive
 
         A file that changes while it is read (still being written) is skipped and left as it was; the next scan reads it
         again. Sizes come from the file itself, not the folder listing (which Windows can show out of date for hard-linked
@@ -38,6 +43,7 @@ public sealed class ScanCommand : ICommand
         shows how far large files are (not written when the output is redirected). The catalog is saved every 2 minutes.
         Ctrl+C stops cleanly: the files being hashed are dropped, what was hashed is saved, nothing in that location is marked
         as missing, and the summary says what was left; running the scan again continues. A second Ctrl+C stops at once.
+        Exit code 2: some files or folders could not be read (listed at the end).
         """;
 
     sealed class WorkItem
@@ -67,6 +73,9 @@ public sealed class ScanCommand : ICommand
         public long UnhashedBytes;
         public bool WalkCut;                       // stopped while still listing folders
         public List<string> NotScanned = new();    // locations not reached
+        public List<string> Unreadable = new();    // files and folders that could not be read, with the reason
+        public List<string> Links = new();         // links and junctions: not followed
+        public List<string> SilentlyChanged = new();   // other content, the same size and time
     }
 
     static string NormalizeRoot(string arg)
@@ -146,13 +155,48 @@ public sealed class ScanCommand : ICommand
             Console.WriteLine($"{linked} file(s) already backed up under another path (same hash) - linked, nothing to burn.");
         if (totals.Counted > 0)
             Console.WriteLine($"{totals.Counted} unchanged file(s) were read again to count their compressed size (the compression setting changed).");
-        if (!totals.Interrupted) return 0;
+        if (totals.Links.Count > 0)
+        {
+            Console.WriteLine($"{totals.Links.Count:N0} link(s) or junction(s) not followed; what they point to is not backed up from here (scan it as a location of its own if it should be):");
+            List(totals.Links, 20);
+        }
+        if (totals.SilentlyChanged.Count > 0)
+        {
+            Console.WriteLine($"\nWARNING: {totals.SilentlyChanged.Count:N0} file(s) have other content than before, although their size and time did not change:");
+            List(totals.SilentlyChanged, 50);
+            Console.WriteLine("Either a program changed them and kept the time (VeraCrypt does that to its containers), or they were damaged on the\n" +
+                              "source drive. They count as changed, so they are pending again; the version already on a disc stays there ('find').\n" +
+                              "If you did not change them, compare them with that one before relying on the new version.");
+        }
+        if (totals.Unreadable.Count > 0)
+        {
+            Console.WriteLine($"\nNot read, so not backed up as they are now ({totals.Unreadable.Count:N0}):");
+            List(totals.Unreadable, 50);
+        }
+        if (!totals.Interrupted) return totals.Unreadable.Count > 0 ? 2 : 0;
 
         Console.WriteLine($"Stopped by Ctrl+C. What was hashed is saved; {totals.Unhashed:N0} file(s), {SizeText.Bytes(totals.UnhashedBytes)} bytes " +
                           "were not hashed yet" + (totals.WalkCut ? " (not counting folders it had not listed yet)" : "") + (totals.NotScanned.Count > 0 ? $", and these locations were not scanned: {string.Join(", ", totals.NotScanned)}" : "") + ".");
         Console.WriteLine("Nothing was marked as missing in the location that was interrupted. Run the same scan again to finish: " +
                           "files already hashed are not read again.");
         return Interrupt.ExitCode;
+    }
+
+    static void List(List<string> lines, int max)
+    {
+        foreach (string line in lines.Take(max)) Console.WriteLine("  " + line);
+        if (lines.Count > max) Console.WriteLine($"  ... and {lines.Count - max:N0} more");
+    }
+
+    /// <summary>
+    /// Where a link or junction points, or null if the entry is none. Other entries carry a "reparse point" too - cloud
+    /// files, files on a drive with deduplication - and are files and folders like any other.
+    /// </summary>
+    static string? LinkTarget(FileSystemInfo entry)
+    {
+        if ((entry.Attributes & FileAttributes.ReparsePoint) == 0) return null;
+        try { return entry.LinkTarget; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return "?"; }   // not followed if in doubt
     }
 
     static void ScanRoot(Ctx c, string root, string name, int threads, bool full, Totals t)
@@ -183,13 +227,18 @@ public sealed class ScanCommand : ICommand
             {
                 failedDirs.Add(relDir);
                 Console.WriteLine($"  cannot read folder {(relDir.Length == 0 ? "." : relDir)}: {ex.Message}");
+                t.Unreadable.Add($"{name}/{relDir} (folder): {ex.Message}");
                 continue;
             }
 
             foreach (var entry in entries)
             {
-                if ((entry.Attributes & FileAttributes.ReparsePoint) != 0) continue;   // symlinks / junctions
                 string rel = relDir.Length == 0 ? entry.Name : relDir + "/" + entry.Name;
+                if (LinkTarget(entry) is { } target)   // never followed: it may lead out of the location, or round in circles
+                {
+                    if (!ignore.IsIgnored(rel) && !(entry is DirectoryInfo && ignore.IsIgnored(rel + "/x"))) t.Links.Add($"{name}/{rel} -> {target}");
+                    continue;
+                }
 
                 if (entry is DirectoryInfo sub) { folders.Push((sub, rel)); continue; }
                 if (entry is not FileInfo fi) continue;
@@ -198,7 +247,7 @@ public sealed class ScanCommand : ICommand
                 long size;
                 DateTime mtime;
                 try { size = fi.Length; mtime = fi.LastWriteTimeUtc; }
-                catch (IOException) { t.Skipped++; continue; }
+                catch (IOException ex) { t.Skipped++; t.Unreadable.Add($"{name}/{rel}: {ex.Message}"); continue; }
 
                 byPath.TryGetValue(rel, out var rec);
 
@@ -225,7 +274,7 @@ public sealed class ScanCommand : ICommand
 
                 if (rec != null && rec.Ignored) { rec.Ignored = false; t.NoLongerIgnored++; }
 
-                bool needsHash = full || rec == null || rec.Sha256.Length == 0 || rec.Size != size || rec.ModifiedUtc != mtime;
+                bool needsHash = full || rec == null || rec.Reread || rec.Sha256.Length == 0 || rec.Size != size || rec.ModifiedUtc != mtime;
                 int level = Compression.LevelFor(c.Settings, name, rel);
                 bool needsCount = !needsHash && level > 0 && rec!.CompressedWith != Compression.Signature(level);
                 if (!needsHash && !needsCount)
@@ -304,6 +353,7 @@ public sealed class ScanCommand : ICommand
                 if (w.Error != null)
                 {
                     Console.WriteLine($"  skipped {w.Rel}: {w.Error}");
+                    t.Unreadable.Add($"{name}/{w.Rel}: {w.Error}");
                     t.Skipped++;
                 }
                 else
@@ -319,13 +369,18 @@ public sealed class ScanCommand : ICommand
                         t.Added++;
                     }
                     else if (rec.Sha256.Length == 0) t.Added++;
-                    else if (!Hashing.SameHash(rec.Sha256, hash)) t.Changed++;
+                    else if (!Hashing.SameHash(rec.Sha256, hash))
+                    {
+                        t.Changed++;
+                        if (rec.Size == w.Size && rec.ModifiedUtc == w.Mtime) t.SilentlyChanged.Add($"{name}/{w.Rel}");
+                    }
                     else if (w.CountOnly) t.Counted++;
                     else t.Unchanged++;
 
                     rec.Size = w.Size;
                     rec.ModifiedUtc = w.Mtime;
                     rec.Sha256 = hash;
+                    rec.Reread = false;
                     rec.MissingSinceUtc = null;
                     rec.Ignored = false;
                     rec.CompressedSize = w.Level > 0 ? w.Stored : null;

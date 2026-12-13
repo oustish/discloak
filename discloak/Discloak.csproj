@@ -9,7 +9,7 @@
     <RootNamespace>Discloak</RootNamespace>
     <InvariantGlobalization>true</InvariantGlobalization>
     <!-- major.minor.patch, raised by hand in the commit that makes the change: see CONTRIBUTING.md -->
-    <Version>0.13.1</Version>
+    <Version>0.14.0</Version>
     <Authors>oustish</Authors>
     <Copyright>Copyright 2026 oustish (https://github.com/oustish)</Copyright>
     <!-- DiscloakBuildInfo below appends the short commit, uncommitted changes and the build time instead of the full commit -->
@@ -115,6 +115,7 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.Win32.SystemEvents" Version="10.0.14" />
     <PackageReference Include="NSec.Cryptography" Version="26.4.0" />
+    <!-- a version that compresses to other bytes breaks restage of compressed files on older discs: CompressionTests.Zstd_makes_the_bytes_it_always_made -->
     <PackageReference Include="ZstdSharp.Port" Version="0.8.8" />
   </ItemGroup>
 

@@ -164,7 +164,7 @@ public sealed class Archive
         var pendingFiles = cat.Files
             .Where(f => f.MissingSinceUtc == null && !f.Ignored && f.Sha256.Length > 0)
             .GroupBy(f => f.Sha256, StringComparer.OrdinalIgnoreCase)
-            .Select(g => g.OrderBy(f => f.RootName + "/" + f.RelPath, StringComparer.Ordinal).First())
+            .Select(g => g.OrderBy(f => f.Reread).ThenBy(f => f.RootName + "/" + f.RelPath, StringComparer.Ordinal).First())   // not one known to have changed
             .Where(f => CompleteCopies(live[f.Sha256], f.Sha256) < wanted(f.Sha256))
             .ToList();
 
@@ -298,11 +298,18 @@ public sealed class Archive
 
     // ---- search ---------------------------------------------------------------------------
 
+    /// <summary>
+    /// What find, restore and verify --files look for: part of a path, or the start of a SHA-256 (of any version). A hash only
+    /// from MinHashPrefix characters on: "ad" starts the hash of every 256th file, which nobody who types it means.
+    /// </summary>
     public static bool Matches(FileRecord f, string text) =>
         text == "*" ||
         $"{f.RootName}/{f.RelPath}".Contains(text, StringComparison.OrdinalIgnoreCase) ||   // the form find/restore print
-        (f.Sha256.Length > 0 && f.Sha256.StartsWith(text, StringComparison.OrdinalIgnoreCase)) ||
-        f.Backups.Any(b => b.Sha256.StartsWith(text, StringComparison.OrdinalIgnoreCase));   // an older version on a disc
+        text.Length >= MinHashPrefix && text.All(char.IsAsciiHexDigit) &&
+            (f.Sha256.StartsWith(text, StringComparison.OrdinalIgnoreCase) ||
+             f.Backups.Any(b => b.Sha256.StartsWith(text, StringComparison.OrdinalIgnoreCase)));   // an older version on a disc
+
+    public const int MinHashPrefix = 6;
 
     // ---- ignore rules ---------------------------------------------------------------------
 

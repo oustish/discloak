@@ -11,7 +11,8 @@ discloak scan --threads 4          # hash with 4 threads (SSDs, several disks); 
 discloak scan D:\Photos --full     # hash everything again, even files that look unchanged
 ```
 
-- Unchanged files (same size and modified time) are not read again.
+- Unchanged files (same size and modified time) are not read again; see
+  [below](#files-that-change-without-a-new-time) for the ones that fool this.
 - New and changed files are hashed; changed ones become pending again.
 - Files that disappeared are marked *missing* (they stay in the catalog with their disc copies).
 - A missing file whose identical content shows up under another path is a **move**: its catalog entry moves to the
@@ -23,6 +24,23 @@ discloak scan D:\Photos --full     # hash everything again, even files that look
   `it changed while it was being read`; its entry stays as it was and the next scan reads it again.
 - Sizes come from the file itself, not from the folder listing: Windows can show an old size there for hard-linked
   files and files another program keeps open.
+
+- Links and junctions are not followed, and listed: scan what they point to as a location of its own if it should be
+  backed up.
+- Files and folders that could not be read are listed at the end, and the scan ends with exit code 2.
+
+### Files that change without a new time
+
+`scan` trusts a file's size and modified time. Two things get past that:
+
+- **Programs that put the old time back.** VeraCrypt does, for its containers: turn off *Settings > Preferences >
+  Preserve modification timestamp of file containers*, or the changed container is never backed up again.
+- **Damage on the source drive**, which changes no time at all.
+
+`discloak scan --full` reads everything and finds both: run it now and then (once or twice a year, say). `stage` finds
+them too, for the files it stages, since it checks each against its hash: it leaves the file out, and the next `scan`
+reads it again. Either way `scan` names the files in a WARNING. If you did not change them, the version on your disc may
+be the good one: `discloak find <file>`, restore it and compare.
 
 ## Ignore rules
 

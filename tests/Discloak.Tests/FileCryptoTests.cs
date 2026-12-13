@@ -92,6 +92,9 @@ public class FileCryptoTests
     [InlineData("Abc1!", false)]                // too short
     [InlineData("abcdefghijklmnop", false)]     // one class
     [InlineData("abcdefghijk12345", false)]     // two classes
+    [InlineData("correct horse battery staple", true)]   // a passphrase: two classes, but long
+    [InlineData("short horse battery", false)]            // 19 characters
+    [InlineData("aaaaaaaaaa aaaaaaaaaaaaaaaaa", false)]   // long, of two characters
     public void Password_policy(string password, bool ok)
     {
         Assert.Equal(ok, PasswordPolicy.Check(password, out string problem));

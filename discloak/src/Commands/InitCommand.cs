@@ -11,7 +11,8 @@ public sealed class InitCommand : ICommand
     public string Details => """
         Creates the catalog folder (--catalog, default ./catalog) with a new random master key that encrypts the catalog and,
         later, the discs. The key is stored in discloak.key, wrapped by your password: typed twice, or from DISCLOAK_PASSWORD
-        or --password-env VAR; at least 12 characters, 3 of: lower case, upper case, digits, special characters.
+        or --password-env VAR; at least 12 characters, 3 of: lower case, upper case, digits, special characters -
+        or a passphrase of 20 characters or more.
 
         Options:
           --recovery-key        also make a recovery key (shown once) that can replace a lost password

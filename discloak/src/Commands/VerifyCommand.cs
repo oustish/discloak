@@ -50,8 +50,8 @@ public sealed class VerifyCommand : ICommand
           --deep         also decrypt every pack and check every file against its hash
           --packs L      only these packs: 312, 312,683, 300-310. With --deep, files wholly in them are checked against their
                          hash; a file that reaches beyond them only has its part in them decrypted
-          --files T      only the packs of the files matching T on this disc (as 'find' matches: part of the path, a hash
-                         prefix, or *); with --deep each of them is checked whole. With --packs: the packs of both
+          --files T      only the packs of the files matching T on this disc (as 'find' matches: part of the path, the first
+                         6 or more characters of a hash, or *); with --deep each of them is checked whole. With --packs: the packs of both
           --no-cache     read every byte from the disc itself, none from what Windows still keeps in memory from an earlier
                          read since the disc was inserted (the disc's data, but not proof that it reads back now). It also
                          keeps the read from pushing other programs' data out of memory

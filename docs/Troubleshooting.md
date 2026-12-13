@@ -8,7 +8,7 @@
 |---|---|
 | 0 | done |
 | 1 | error (wrong arguments, wrong password, refused, nothing to do where something was expected) |
-| 2 | partial: not everything fits (`plan`, `stage`), more discs needed (`restore`), data lost (`lost`), fewer copies than wanted (`copies list`) |
+| 2 | partial: not everything fits (`plan`, `stage`), files left out (`stage`) or not readable (`scan`), more discs needed (`restore`), data lost (`lost`), fewer copies than wanted (`copies list`) |
 | 3 | problems found: damaged or missing packs, files that do not come back intact, a damaged or missing manifest, `packs.sha256`, `disc.json`, `discloak.key` or `_catalog` file (`verify`, `restore`), files `restage` cannot rebuild, an unrecoverable backup file |
 | 4 | the catalog failed its integrity check (only `catalog …` commands run), or its [mirror](Guide-Mirror.md) is not connected or not in step (only read-only commands run) |
 | 130 | stopped with Ctrl+C (after cleaning up; see the command's message) |
@@ -37,6 +37,9 @@
 | `Nothing staged: the pending files do not fit on any registered blank disc` | A file is larger than every disc: `--split`, or larger blanks. |
 | `Nothing staged: only N empty file(s) to store here.` | Empty files alone are not worth a disc: they go onto the next one that has data. |
 | `changed since last scan - not staged. Re-run 'scan'.` | The source changed after the scan. `discloak scan`, then stage again. |
+| `its content is not what 'scan' read, although its size and time are the same` (`stage`), `WARNING: … other content than before, although their size and time did not change` (`scan`) | A program changed the file and kept its time (VeraCrypt), or it was damaged on the source drive. `scan`, then stage again. If you did not change it, compare it with the version on the disc first. See [Files that change without a new time](Guide-Maintenance.md#files-that-change-without-a-new-time). |
+| `… link(s) or junction(s) not followed` (`scan`) | What they point to is not backed up from here. Scan it as a location of its own, or ignore the link (`ignore add`). |
+| `the source file is right, but this version of discloak compresses it to another size` (`restage`) | Rebuild the disc with the version that wrote it (named there; it is in the disc's `_program` and on the releases page), or give a copy of the disc with `--from`. |
 | `WARNING: … folder is … more than the disc holds` | Raise the reserve (`discloak blanks reserve …`), `discard` the disc, stage again. |
 | `Folder already exists: …` | A staging folder of that label is still there. Delete or move it. |
 | `… is not burned yet. To put more on it: 'discard …' and stage again.` | `--append` works only on burned discs. |
