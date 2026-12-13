@@ -11,7 +11,7 @@ everything else is restored.
 
 ```
 discloak find holiday            # any part of a path
-discloak find 3FA9C1             # or the start of a SHA-256
+discloak find 3FA9C1             # or the start of a SHA-256 (6 characters or more)
 discloak find "*"                # everything
 ```
 

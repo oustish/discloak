@@ -148,4 +148,63 @@ public class CompressionTests : IDisposable
         Assert.Equal(1, Discloak("compression", "set", "Nope", "on"));
         Assert.Equal(1, Discloak("compression", "set", "Papers", "max"));
     }
+
+    /// <summary>
+    /// The bytes zstd makes are part of what is on every burned disc: restage builds a compressed file again and needs the
+    /// very same ones. If this fails after an update of ZstdSharp.Port, restage can no longer rebuild compressed files
+    /// of older discs from their sources (it says so, file by file). Do not just put the new hashes here: that is a decision
+    /// about every disc burned so far.
+    /// </summary>
+    [Theory]
+    [InlineData(1, "4F53A83AFADD1C9F46BAE98FBF2CEBC7")]
+    [InlineData(3, "245EA9EEEAF693E8EB951D1C4D9731A2")]
+    [InlineData(19, "705808506534730ADCE008CE7865154E")]
+    public void Zstd_makes_the_bytes_it_always_made(int level, string expected)
+    {
+        // made here, not with Random, so it is the same everywhere and forever: text, noise and a long run of one byte
+        var data = new byte[2_500_000];
+        uint x = 2463534242;
+        for (int i = 0; i < data.Length; i++)
+        {
+            x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+            data[i] = (i / 100_000 % 3) switch { 0 => (byte)"discloak keeps the files "[(int)(i + (x >> 28 == 0 ? 1 : 0)) % 25], 1 => (byte)x, _ => 7 };
+        }
+        using var hash = System.Security.Cryptography.IncrementalHash.CreateHash(System.Security.Cryptography.HashAlgorithmName.SHA256);
+        StoredForm.Write(new MemoryStream(data), data.Length, level, bytes => hash.AppendData(bytes), long.MaxValue);
+        Assert.Equal(expected, Convert.ToHexString(hash.GetHashAndReset())[..32]);   // the first half is plenty
+    }
+
+    [Theory]
+    [InlineData(+9)]   // today's zstd makes it smaller than the copy on the disc
+    [InlineData(-9)]   // ... larger
+    public void Restage_tells_another_zstd_from_a_source_file_that_changed(int difference)
+    {
+        Directory.CreateDirectory(tmp.File("src"));
+        File.WriteAllBytes(tmp.File("src/ledger.csv"), Text(300_000));
+        Assert.Equal(0, Discloak("blanks", "add", "1", "--size", "2MB", "--reserve", "100KB"));
+        Assert.Equal(0, Discloak("compression", "set", "--default", "on"));
+        Assert.Equal(0, Discloak("scan", tmp.File("src"), "--name", "Docs"));
+        Assert.Equal(0, Discloak("stage", tmp.File("stg")));
+        Assert.Equal(0, Discloak("burned", "DISC-0001"));
+        var cat = Cat;
+        cat.Files.Single().Backups.Single().StoredSize += difference;   // as if another zstd had written the disc
+        cat.Discs.Single().WrittenBy = ["discloak 0.99.0+abc"];
+        cat.Save();
+
+        string Restage()
+        {
+            var output = new StringWriter();
+            var stdout = Console.Out;
+            Console.SetOut(output);
+            try { Assert.Equal(3, Discloak("restage", "DISC-0001", tmp.File("re"))); }
+            finally { Console.SetOut(stdout); }
+            return output.ToString();
+        }
+        string text = Restage();
+        Assert.Contains("the source file is right, but this version of discloak compresses it to another size", text);
+        Assert.Contains("discloak 0.99.0+abc", text);
+
+        File.WriteAllBytes(tmp.File("src/ledger.csv"), Text(300_000, seed: 2));   // now the file is the reason
+        Assert.DoesNotContain("the source file is right", Restage());
+    }
 }

@@ -1,14 +1,17 @@
 namespace Discloak;
 
 /// <summary>
-/// Password rules: at least 12 characters and at least 3 of the 4 classes lowercase / uppercase / digit / special character.
+/// Password rules: at least 12 characters of at least 3 of the 4 classes lowercase / uppercase / digit / special character,
+/// or a passphrase: at least 20 characters, whatever they are, 8 of them different. For new passwords only.
 /// </summary>
 public static class PasswordPolicy
 {
-    public const int MinLength = 12;
+    public const int MinLength = 12, PassphraseLength = 20, PassphraseDifferent = 8;
 
     public static bool Check(string password, out string problem)
     {
+        problem = "";
+        if (password.Length >= PassphraseLength && password.Distinct().Count() >= PassphraseDifferent) return true;
         if (password.Length < MinLength)
         {
             problem = $"The password must be at least {MinLength} characters long (it has {password.Length}).";
@@ -22,10 +25,10 @@ public static class PasswordPolicy
         if (password.Any(ch => !char.IsLetterOrDigit(ch))) classes++;
         if (classes < 3)
         {
-            problem = "The password must use at least 3 of: lowercase letters, uppercase letters, digits, special characters.";
+            problem = "The password must use at least 3 of: lowercase letters, uppercase letters, digits, special characters - " +
+                      $"or be a passphrase of {PassphraseLength} or more characters, {PassphraseDifferent} of them different.";
             return false;
         }
-        problem = "";
         return true;
     }
 }

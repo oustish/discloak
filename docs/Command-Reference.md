@@ -51,11 +51,12 @@ discloak scan [<folder>] [--name <alias>] [--threads N] [--full]
 | `<folder>` | omitted: rescan all known locations (unreachable ones are skipped) |
 | `--name <alias>` | the location's name in the catalog and on discs (default: folder name) |
 | `--threads N` | hash with N threads (default: setting `default-threads`) |
-| `--full` | hash every file again, even unchanged ones |
+| `--full` | hash every file again, even unchanged ones: also finds files [changed behind their time stamp](Guide-Maintenance.md#files-that-change-without-a-new-time) |
 
 Unchanged files (same size + time) are not read again; missing files are marked missing; moved files are
 recognised by hash. Ignored files are catalogued but not hashed. With compression on, also counts compressed sizes.
-A file that changes while being read is skipped (left as it was) and read again by the next scan.
+A file that changes while being read is skipped (left as it was) and read again by the next scan. Links and junctions are
+not followed; they are listed. Exit code 2: some files or folders could not be read (listed at the end).
 Ctrl+C stops cleanly (exit 130); nothing is marked missing in the interrupted location.
 
 ### compression
@@ -205,7 +206,7 @@ for what to do, before and after `burned`.
 | `--deep` | also decrypt every pack and check every file against its hash |
 | `--packs L` | only these packs: `312`, `312,683`, `300-310`. With `--deep`, every file whose data lies wholly in them is checked against its hash; a file that reaches beyond them only has its part in them decrypted (`OK … its data in pack(s) 312 (the file spans packs 300-380: not checked against its hash)`). The disc's other files are checked as always. For checking a pack again after burning it a second time, or a pack that failed once. |
 | `--retries N` | how often a read that fails, or a pack or chunk that comes back wrong, is tried again (default 2; `0`: never). Every retry reads from the disc itself, past the Windows file cache. A read that only came right on a retry is printed as `RE-READ`: the data is intact, but it is a warning sign about the disc, the drive or its cable. |
-| `--files T` | only the packs of the files matching `T` on this disc (matched as `find` and `restore` match: part of the path, a hash prefix, or `*`). With `--deep` each matching file is checked whole against its hash - the quickest full check of particular files. With `--packs`: the packs of both. [`find`](#find) shows each copy's packs. |
+| `--files T` | only the packs of the files matching `T` on this disc (matched as `find` and `restore` match: part of the path, the first 6 or more characters of a hash, or `*`). With `--deep` each matching file is checked whole against its hash - the quickest full check of particular files. With `--packs`: the packs of both. [`find`](#find) shows each copy's packs. |
 | `--mark-burned` | if every pack, every file (`--deep`) and the disc's other files check out, mark the disc (or its staged session) as burned, as [`burned`](#burned) does, with today's date. Otherwise it says why not and leaves the disc staged. Only for a disc in an optical drive; not with `--packs` or `--files`. |
 | `--as-disc` | the folder is the disc, although its drive does not say it is an optical drive: what verify finds is recorded |
 | `--no-cache` | read every byte from the disc itself. Without it, Windows may hand over what it still keeps in memory from an earlier read of this disc (since it was inserted; ejecting the disc empties that): the disc's own data, but not proof that it reads back now. Use it to re-check a disc that has stayed in the drive. It also keeps the 100 GB read from pushing other programs' data out of memory. |
@@ -288,7 +289,7 @@ discloak status
 ```
 
 ### find
-Where a file is backed up: part of a path, or the start of a SHA-256.
+Where a file is backed up: part of a path, or the start of a SHA-256 (6 characters or more).
 ```
 discloak find <text|hashPrefix|*>
 ```

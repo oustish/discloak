@@ -24,7 +24,8 @@ In this order:
 Scripts can use the variable. Interactive use is safer with `unlock`, because the password does not sit in the
 environment.
 
-Password rules: at least 12 characters, at least 3 of lowercase / uppercase / digits / special characters.
+Password rules: at least 12 characters, at least 3 of lowercase / uppercase / digits / special characters; or a passphrase
+of at least 20 characters, 8 of them different.
 
 ## Unlocking for a while
 
