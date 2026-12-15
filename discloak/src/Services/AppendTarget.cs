@@ -4,14 +4,18 @@ namespace Discloak;
 /// A burned disc that gets one more session ('stage --append', 'plan --append'). The room for the session is the
 /// disc's size minus what earlier sessions took (OccupiedBytes); the disc's reserve is kept free again, because
 /// every session needs its own manifest, disc.json, catalog backup and the medium's session overhead.
-/// --mount: the disc is in the drive - its disc.json must name it, and the drive's free space, if it reports any,
-/// caps the room.
+/// --free: what the burning program says is free, instead of the catalog's figure (which does not know of sessions burned
+/// without discloak). --mount: the disc is in the drive - its disc.json must name it, and the drive's free space, if it
+/// reports any, caps the room.
 /// </summary>
 public sealed class AppendTarget
 {
     public required DiscRecord Disc { get; init; }
     public required long Room { get; init; }       // bytes the session's folder may take
     public string? Mount { get; init; }
+
+    /// <summary>What the disc's sessions really take, if --free or the drive told otherwise than the catalog (null: the catalog's figure).</summary>
+    public long? Measured { get; init; }
     public long Reserve => Disc.Reserve ?? 0;
     public long Free => Math.Max(0, Room - Reserve);   // bytes for the session's packs and manifest
     public int Session => Disc.Sessions + 1;
@@ -38,7 +42,16 @@ public sealed class AppendTarget
             throw new UserException($"Session {pending.Number} of {disc.Label} is staged but not burned yet. Burn it and run " +
                                     $"'burned {disc.Label}', or take it back with 'discard {disc.Label}', first.");
 
-        long? room = disc.Capacity is long capacity ? capacity - Occupied(disc) : null;
+        long? known = disc.Capacity is long capacity ? capacity - Occupied(disc) : null, room = known;
+        bool told = c.Opt.Has("free");
+        if (told)
+        {
+            long free = SizeText.Parse(c.Opt.Get("free")!), packs = disc.Packs.Count * DiscFormat.PackFileSize;
+            if (disc.Capacity is long size && free > size - packs)
+                throw new UserException($"--free {c.Opt.Get("free")} is {SizeText.Bytes(free)} bytes, but {disc.Label} holds {SizeText.Bytes(size)} and has packs of " +
+                                        $"{SizeText.Bytes(packs)} bytes on it. Is it another disc, or another unit (GB = 1,000,000,000 bytes, GiB = 1,073,741,824)?");
+            room = free;
+        }
         string? mount = c.Opt.Get("mount") is { } mountText ? Path.GetFullPath(mountText) : null;
         if (mount != null)
         {
@@ -54,14 +67,19 @@ public sealed class AppendTarget
             long? driveFree = null;
             try { driveFree = DiscFiles.FindDrive(mount)?.AvailableFreeSpace; }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
-            if (driveFree is long free && free >= (1L << 20))
-                room = room is long r ? Math.Min(r, free) : free;
-            else
+            if (driveFree is long driveHas && driveHas >= (1L << 20))
+                room = room is long r ? Math.Min(r, driveHas) : driveHas;
+            else if (!told)
                 Console.WriteLine("Note: the drive reports no free space. Many burning programs leave an open disc read-only for " +
-                                  "Windows, so the catalog's figure is used; if the disc was finalized, nothing more can be burned onto it.");
+                                  "Windows, so the catalog's figure is used (if your burning program shows less, give that with --free <size>); " +
+                                  "if the disc was finalized, nothing more can be burned onto it.");
         }
         if (room == null)
-            throw new UserException($"The size of {disc.Label} is not known. Put it in the drive and add --mount <path> to use the free space the drive reports.");
-        return new AppendTarget { Disc = disc, Room = Math.Max(0, room.Value), Mount = mount };
+            throw new UserException($"The size of {disc.Label} is not known. Add --free <size> with the free space your burning program shows for it, " +
+                                    "or put it in the drive and add --mount <path> to use what the drive reports.");
+        return new AppendTarget
+        {
+            Disc = disc, Room = Math.Max(0, room.Value), Mount = mount, Measured = room != known && disc.Capacity is long whole ? whole - room.Value : null
+        };
     }
 }

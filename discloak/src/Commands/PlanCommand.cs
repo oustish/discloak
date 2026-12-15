@@ -5,7 +5,7 @@ public sealed class PlanCommand : ICommand
     public string Name => "plan";
     public string Group => CommandGroup.Indexing;
     public string Summary => "Show which files would go on which blank disc (changes nothing)";
-    public string Usage => "plan [--split] [--packing largest|sequential] [--without-program] [--append <label> [--mount <path>]]";
+    public string Usage => "plan [--split] [--packing largest|sequential] [--without-program] [--append <label> [--free <size>] [--mount <path>]]";
     public bool ReadOnlyFor(Options opt) => true;
     public string Details => """
         Allocates the pending files to the blank discs registered with 'blanks' and prints how full each disc would be - and,
@@ -17,6 +17,8 @@ public sealed class PlanCommand : ICommand
         Options:
           --split            cut files larger than every blank disc into parts (see 'stage --help')
           --append L         instead: what 'stage --append L' would put into a new session of the burned disc L
+          --free SIZE        with --append: the free space your burning program shows for the disc (see 'stage --help')
+          --mount P          with --append: the disc is in the drive at P (see 'stage --help')
           --without-program  as 'stage --without-program': no room kept for the program folder
           --packing P        this run only (default: the setting 'packing', largest unless set)
 
@@ -37,6 +39,7 @@ public sealed class PlanCommand : ICommand
     public int Run(Ctx c)
     {
         if (c.Opt.Get("append") is { } appendTo) return PlanAppend(c, appendTo);
+        if (c.Opt.Has("free")) throw new UserException("--free goes with --append <label>: the free space of that disc.");
         var plan = c.Arc.MakePlan(c.Opt.Has("split"), programSpace: DiscProgram.SpaceFor(c.Opt), packing: Packing.For(c.Opt, c.Settings), repairSpace: DiscRepair.SpaceOnDisc());
         Console.WriteLine($"Pending: {plan.PendingFiles:N0} file(s), {SizeText.Bytes(plan.PendingBytes)} bytes{plan.CopiesNote}");
         Console.WriteLine($"Packing: {Packing.Describe(plan.Packing)}");

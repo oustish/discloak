@@ -119,9 +119,9 @@ Keep the staging folder, and do not finalize the disc. If the disc has room left
 
 This needs 64 MiB of free space per pack, plus what a session costs on the medium (it depends on the burning
 program; a few MB). To always keep room for it, add it to the reserve ([Concepts › Reserve](Concepts.md#reserve)).
-The catalog does not know of the space the repair session took. A later `stage --append` to this disc sees it only with
-`--mount`, and only if Windows reports free space for the disc, which it often does not for an open one. So look at the free
-space your burning program shows before burning such a session: if the folder is larger, `discard` the session.
+The catalog does not know of the space the repair session took. So give a later `stage --append` to this disc the free
+space your burning program shows for it: `--free 12.5GB` ([Appending](Guide-Appending.md)). `--mount` alone is often not
+enough, since Windows reports no free space for many open discs.
 If many packs fail, or the same ones fail again, the disc (or the burn) is bad: burn the folder onto a new disc.
 
 ### An older disc (marked as burned)

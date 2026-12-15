@@ -4,6 +4,15 @@ What changed in each version of Discloak, called **bdxl** before 0.8.0 (the entr
 name). Versions are `major.minor.patch`; see [CONTRIBUTING.md](CONTRIBUTING.md#versions) for what raises which part.
 `discloak version` shows the version of an exe.
 
+## 0.16.0 - 2026-12-15
+
+- **`stage --append <label> --free <size>`** (and `plan --append`): the free space of the disc as your burning program shows it, used
+  instead of the catalog's figure. For discs the catalog is wrong about: a damaged pack was burned again in a session of its
+  own, or another program added something. `--mount` often does not help there, since Windows reports no free space for many
+  open discs. The disc's reserve is still kept free. The catalog remembers the figure, so later sessions are planned right.
+- A drive's smaller figure (`--mount`) is now remembered in the same way.
+- A size with a decimal comma (`12,5GB`) is refused, in every option that takes one. It was read as 125 GB.
+
 ## 0.15.1 - 2026-12-15
 
 Fixes from a review of 0.13.1 to 0.15.0. The first three could leave you with a backup that is worse than it looks, see

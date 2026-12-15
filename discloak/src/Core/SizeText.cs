@@ -5,6 +5,8 @@ public static class SizeText
     /// <summary>"96882130944", "25GB" (decimal), "90GiB" (binary), "500MB", "1.5TB" ...</summary>
     public static long Parse(string text)
     {
+        // a comma only between thousands: "12,5GB" must not become 125 GB
+        if (Regex.IsMatch(text, @",(?!\d{3}(?!\d))")) throw new UserException($"Cannot parse size '{text}': write decimals with a dot (12.5GB).");
         string s = text.Trim().Replace("_", "").Replace(",", "");
         int i = 0;
         while (i < s.Length && (char.IsDigit(s[i]) || s[i] == '.')) i++;
