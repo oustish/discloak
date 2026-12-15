@@ -8,13 +8,119 @@ namespace Discloak;
 public static class Salvage
 {
     public const string Suffix = ".damaged", ReportSuffix = ".damaged.txt";
+    const string ReportHash = "SHA-256 of the intact file: ";
     static readonly Regex ReportLine = new(@"^\s*bytes (\d+)-(\d+)", RegexOptions.CultureInvariant | RegexOptions.Multiline);
 
     /// <summary>A stretch of a file that could not be read: [From, To).</summary>
     public readonly record struct Hole(long From, long To);
 
-    /// <summary>Intact: the file's content is complete and right after all. Otherwise Holes (none: every byte was read, but the content is not the file's).</summary>
-    public sealed record Result(bool Intact, List<Hole> Holes, int Copies);
+    /// <summary>
+    /// Intact: the file's content is complete and right after all. Otherwise Holes (none: every byte was read, but the content is
+    /// not the file's). Earlier: with what an earlier run had kept.
+    /// </summary>
+    public sealed record Result(bool Intact, List<Hole> Holes, int Copies, bool Earlier = false);
+
+    /// <summary>
+    /// What an earlier run kept of this same content next to `path`: where bytes are missing in path.damaged; null if there is
+    /// none (or it is of another version, or its report does not fit it).
+    /// </summary>
+    public static List<Hole>? Earlier(string path, string sha256, long length)
+    {
+        string kept = path + Suffix, report = path + ReportSuffix;
+        if (!File.Exists(kept) || new FileInfo(kept).Length != length || !IsReportOf(report, sha256)) return null;
+        var holes = ReadReport(report).OrderBy(h => h.From).ToList();
+        long end = 0;
+        foreach (var h in holes)
+        {
+            if (h.From < end || h.To <= h.From || h.To > length) return null;
+            end = h.To;
+        }
+        return holes;
+    }
+
+    static bool IsReportOf(string report, string sha256) =>
+        File.Exists(report) && File.ReadAllText(report).Contains(ReportHash + sha256, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Keeps what was found (in `file`) as path.damaged, with its report. What an earlier run kept there is never made worse:
+    /// the new bytes only fill its holes. If that completes the content, the result is Intact: it is in `file`, and nothing
+    /// damaged is left. Otherwise `file` is gone and the result's Holes are those of path.damaged.
+    /// </summary>
+    public static Result Settle(string path, string file, Result found, string name, string sha256, long length, CancellationToken ct)
+    {
+        if (found.Intact) return found;
+        string kept = path + Suffix;
+        var before = Earlier(path, sha256, length);
+        if (before == null || found.Holes.Count == 0)
+        {
+            File.Move(file, kept, overwrite: true);
+            WriteReport(path + ReportSuffix, name, sha256, found.Holes);
+            return found;
+        }
+        var left = before.Count == 0 ? before : Improve(path, before, file, 0, length, found.Holes, name, sha256, ct);
+        File.Delete(file);
+        if (before.Count == 0 || !IsComplete(path, left, sha256, ct)) return new Result(false, left, found.Copies, Earlier: true);
+        File.Move(kept, file, overwrite: true);
+        File.Delete(path + ReportSuffix);
+        return new Result(true, [], found.Copies, Earlier: true);
+    }
+
+    /// <summary>
+    /// Writes into path.damaged (which lacks `holes`) what `file` has of them: file holds the bytes from `offset` on, `length` of
+    /// them, but for fileHoles. Nothing else in path.damaged changes; its report is written anew. Returns what is still missing.
+    /// </summary>
+    public static List<Hole> Improve(string path, List<Hole> holes, string file, long offset, long length, List<Hole> fileHoles, string name, string sha256, CancellationToken ct)
+    {
+        var left = new List<Hole>();
+        var buffer = new byte[1 << 20];
+        using (var input = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read))
+        using (var output = new FileStream(path + Suffix, FileMode.Open, FileAccess.Write, FileShare.None))
+        {
+            foreach (var hole in holes)
+            {
+                long at = hole.From;
+                // the stretches that file does not have, then everything after it
+                foreach (var gap in fileHoles.Select(h => new Hole(h.From + offset, h.To + offset)).Prepend(new Hole(long.MinValue, offset)).Append(new Hole(offset + length, long.MaxValue)))
+                {
+                    long from = Math.Max(at, gap.From), to = Math.Min(hole.To, gap.To);
+                    Copy(at, Math.Min(from, hole.To));
+                    if (to > from) left.Add(new Hole(from, to));
+                    at = Math.Max(at, to);
+                    if (at >= hole.To) break;
+                }
+            }
+            output.Flush(flushToDisk: true);
+
+            void Copy(long from, long to)
+            {
+                if (to <= from) return;
+                input.Position = from - offset;
+                output.Position = from;
+                for (long pos = from; pos < to;)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    int n = (int)Math.Min(buffer.Length, to - pos);
+                    input.ReadExactly(buffer, 0, n);
+                    output.Write(buffer, 0, n);
+                    pos += n;
+                }
+            }
+        }
+        if (!left.SequenceEqual(holes)) WriteReport(path + ReportSuffix, name, sha256, left);   // after the bytes: cut off here, it lists too much, never too little
+        return left;
+    }
+
+    /// <summary>path.damaged lacks nothing any more, and its content is what it should be.</summary>
+    public static bool IsComplete(string path, List<Hole> holes, string sha256, CancellationToken ct) =>
+        holes.Count == 0 && Hashing.SameHash(Hashing.HashFile(path + Suffix, ct), sha256);
+
+    /// <summary>The file was restored after all: what earlier runs kept of this same content next to it goes.</summary>
+    public static void Forget(string path, string sha256)
+    {
+        if (!IsReportOf(path + ReportSuffix, sha256)) return;
+        File.Delete(path + Suffix);
+        File.Delete(path + ReportSuffix);
+    }
 
     /// <summary>
     /// Writes into dst what the copies (all of the same content, all mounted) still give; null if that is nothing.
@@ -109,8 +215,9 @@ public static class Salvage
             ? "Every byte could be read, but the content is not what the catalog has for this file."
             : $"These {holes.Sum(h => h.To - h.From):N0} bytes could not be read; they are zeros in the file:");
         foreach (var h in holes) text.AppendLine($"  bytes {h.From}-{h.To - 1}");
-        text.AppendLine($"SHA-256 of the intact file: {sha256}");
-        File.WriteAllText(path, text.ToString());
+        text.AppendLine(ReportHash + sha256);
+        File.WriteAllText(path + ".tmp", text.ToString());
+        File.Move(path + ".tmp", path, overwrite: true);
     }
 
     public static List<Hole> ReadReport(string path) =>

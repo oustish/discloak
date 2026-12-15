@@ -159,6 +159,8 @@ With [several copies](Guide-Copies.md) nothing is lost yet: `restore` takes the 
    - The disc keeps its layout. Every pack of the damaged disc (`--from`: the disc itself, or copies of its packs)
      whose hash still matches is copied as it is; only the damaged packs are rebuilt, from the current source
      files (if their hash still matches) - so files that are gone from their source survive as long as their packs do.
+     A pack with a file that `verify --deep` found *already damaged when it was staged* is rebuilt too, although its hash matches; if
+     its source files are not all there, it is copied and that file stays marked as damaged (exit code 2).
    - Every rebuilt file is checked against the catalog. Without `--allow-partial`, nothing is staged if any file
      cannot be rebuilt; with it, such files are left out (and no longer count as being on the disc).
    - Burn it, then `discloak verify DISC-0005 G:\` and `discloak burned DISC-0005`.

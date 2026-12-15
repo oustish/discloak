@@ -79,6 +79,9 @@ discloak restore D:\Recovered "holiday" --mount G:\ --salvage
   loses the files in that spot.
 - A [compressed](Guide-Compression.md) file can only be unpacked up to the first damaged place.
 - A split file is joined from its parts as they are, also when the discs come one after another.
+- Run it again with another copy, or the same disc in another drive: what is read then fills the gaps of the `.damaged` file, and
+  never takes anything away. Of a split file only the discs with gaps are needed. When nothing is missing any more, the file
+  is checked and takes its name, and the `.damaged` files are removed.
 
 The exit code stays 3, and the next `restore` without `--salvage` still tries to get the intact file.
 

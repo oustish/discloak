@@ -3,6 +3,12 @@ namespace Discloak;
 public static class Packer
 {
     /// <summary>
+    /// Pieces that fit onto no disc beside the room kept for repair data (Needs), and the room a disc has without keeping it
+    /// (RoomOf): such a piece gets an empty disc, and only that disc gives the room up.
+    /// </summary>
+    public sealed record Wide(Func<Piece, bool> Needs, Func<BlankDisc, long> RoomOf);
+
+    /// <summary>
     /// Best Fit Decreasing onto a FIXED set of blank discs of possibly different sizes: largest piece first, each into
     /// the disc that is left with the least free space. Pieces that fit nowhere are returned, never dropped.
     /// sizeOf = room the piece takes (its stored size and its manifest line); roomOf = room a disc has (default: its usable bytes).
@@ -11,7 +17,7 @@ public static class Packer
     /// </summary>
     public static (List<Bin> Bins, List<Piece> Unplaced) Allocate(
         IEnumerable<Piece> pieces, IReadOnlyList<BlankDisc> blanks, Func<Piece, long> sizeOf,
-        Func<Piece, string?>? groupOf = null, Func<BlankDisc, string, bool>? holds = null, Func<BlankDisc, long>? roomOf = null)
+        Func<Piece, string?>? groupOf = null, Func<BlankDisc, string, bool>? holds = null, Func<BlankDisc, long>? roomOf = null, Wide? wide = null)
     {
         var bins = blanks.OrderBy(b => b.Id, StringComparer.Ordinal).Select(b => new Bin(b, roomOf?.Invoke(b) ?? b.Usable)).ToList();
         var byFree = new SortedSet<(long Free, int Index)>();
@@ -36,6 +42,20 @@ public static class Packer
                 break;
             }
 
+            if (best == null && wide?.Needs(item.Piece) == true)
+            {
+                int i = Enumerable.Range(0, bins.Count)
+                    .Where(b => bins[b].Pieces.Count == 0 && wide.RoomOf(bins[b].Blank) >= item.Size && (group == null || holds?.Invoke(bins[b].Blank, group) != true))
+                    .OrderBy(b => wide.RoomOf(bins[b].Blank)).FirstOrDefault(-1);
+                if (i >= 0)
+                {
+                    byFree.Remove((bins[i].Free, i));
+                    bins[i].Widen(wide.RoomOf(bins[i].Blank));
+                    best = (bins[i].Free, i);
+                    byFree.Add(best.Value);
+                }
+            }
+
             if (best is not { } chosen) { unplaced.Add(item.Piece); continue; }
             byFree.Remove(chosen);
             bins[chosen.Index].Add(item.Piece, item.Size);
@@ -54,7 +74,7 @@ public static class Packer
     /// </summary>
     public static (List<Bin> Bins, List<Piece> Unplaced) Sequential(
         IEnumerable<IEnumerable<Piece>> runs, IReadOnlyList<BlankDisc> blanks, Func<Piece, long> sizeOf,
-        Func<Piece, string?>? groupOf = null, Func<BlankDisc, string, bool>? holds = null, Func<BlankDisc, long>? roomOf = null)
+        Func<Piece, string?>? groupOf = null, Func<BlankDisc, string, bool>? holds = null, Func<BlankDisc, long>? roomOf = null, Wide? wide = null)
     {
         var bins = blanks.OrderBy(b => b.Id, StringComparer.Ordinal).Select(b => new Bin(b, roomOf?.Invoke(b) ?? b.Usable)).ToList();
         var groups = bins.Select(_ => new HashSet<string>(StringComparer.OrdinalIgnoreCase)).ToList();
@@ -67,7 +87,8 @@ public static class Packer
             {
                 long size = sizeOf(piece);
                 int target = current;
-                while (target < bins.Count && bins[target].Free < size) target++;
+                bool FitsWide(Bin b) => wide != null && b.Pieces.Count == 0 && wide.Needs(piece) && wide.RoomOf(b.Blank) >= size;
+                while (target < bins.Count && bins[target].Free < size && !FitsWide(bins[target])) target++;
                 string? group = groupOf?.Invoke(piece);
                 if (target == bins.Count ||
                     group != null && (groups[target].Contains(group) || holds?.Invoke(bins[target].Blank, group) == true))
@@ -76,6 +97,7 @@ public static class Packer
                     continue;
                 }
                 current = target;
+                if (bins[current].Free < size) bins[current].Widen(wide!.RoomOf(bins[current].Blank));
                 bins[current].Add(piece, size);
                 if (group != null) groups[current].Add(group);
                 fresh = Math.Max(fresh, current + 1);

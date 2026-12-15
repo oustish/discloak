@@ -87,6 +87,17 @@ public static class Program
         }
     }
 
+    /// <summary>Completes a save that was cut off while its files took their names, in the mirror too if that was in step.</summary>
+    static void FinishSave(string dir, KeyRing key)
+    {
+        bool inStep = Mirror.Check(dir, key).State == Mirror.State.InSync;   // with the save before
+        if (!Catalog.FinishSave(dir, key)) return;
+        Console.Error.WriteLine("Note: the last save of the catalog had been cut off (by a crash, or a file another program had open); it is complete now.");
+        if (!inStep) return;
+        try { Mirror.CopyCatalog(dir, Mirror.PathFor(dir)!); }
+        catch (Exception ex) when (ex is UserException or IOException or UnauthorizedAccessException) { }   // the mirror check that follows says what to do
+    }
+
     /// <summary>Unlocks and loads the catalog in dir; a plaintext catalog is encrypted first (after confirmation).</summary>
     static (Catalog, Mirror.Report) OpenCatalog(string dir, string command, Options opt, bool files, bool locked)
     {
@@ -107,6 +118,11 @@ public static class Program
                 key = CatalogSetup.Unlock(dir, opt);
                 if (CatalogSetup.HasPlaintextLeftovers(dir)) CatalogSetup.FinishMigration(dir, key);
                 break;
+        }
+        if (Catalog.HasUnfinishedSave(dir))   // also for a command that only reads - unless one is saving right now
+        {
+            using var held = locked ? null : CatalogLock.TryTake(dir, command);
+            if (locked || held != null) FinishSave(dir, key);
         }
         for (int attempt = 0; ; attempt++)
         {

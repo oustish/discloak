@@ -24,6 +24,7 @@ public sealed class RestoreCommand : ICommand
           - otherwise it is written as <name>.damaged, with zeros where nothing could be read, and <name>.damaged.txt lists
             those places. A compressed file can only be unpacked up to the first of them
           - a split file is joined from the parts as they are
+          - run again (another copy, another drive), it only fills the gaps of the .damaged file that is there
           Exit code 3 all the same. Without the option such a file is only reported.
 
         Progress: every file is printed when it is done, with the progress by bytes still to read, speed and time left; a
@@ -72,11 +73,15 @@ public sealed class RestoreCommand : ICommand
         var noCopy = new List<FileRecord>();
         List<BackupRef>? Choose(List<BackupRef> live, string version) =>
             Archive.CompleteCopy(live, version)?.Select(piece => Candidates(live, piece).First()).ToList();
-        IEnumerable<BackupRef> Candidates(List<BackupRef> live, BackupRef piece) =>
-            live.Where(b => Hashing.SameHash(b.Sha256, piece.Sha256) && b.Part == piece.Part && b.Parts == piece.Parts &&
-                            (!b.IsPart || SplitLayout.PartSizeOf(b) == SplitLayout.PartSizeOf(piece)))
-                .OrderByDescending(b => mounts.ContainsKey(b.Disc)).ThenBy(b => b.IsDamaged)   // a copy verify found damaged: last
+        IEnumerable<BackupRef> Candidates(List<BackupRef> live, BackupRef piece)
+        {
+            var same = live.Where(b => Hashing.SameHash(b.Sha256, piece.Sha256) && b.Part == piece.Part && b.Parts == piece.Parts &&
+                                       (!b.IsPart || SplitLayout.PartSizeOf(b) == SplitLayout.PartSizeOf(piece))).ToList();
+            // a part stored from another version of the file reads back fine and is still the wrong one: only if there is no other
+            if (same.Any(b => !b.IsOtherVersion)) same.RemoveAll(b => b.IsOtherVersion);
+            return same.OrderByDescending(b => mounts.ContainsKey(b.Disc)).ThenBy(b => b.IsDamaged)   // a copy verify found damaged: last
                 .ThenByDescending(b => b.BackedUpUtc != null).ThenBy(b => b.Alias);
+        }
         foreach (var f in wanted)
         {
             var live = f.Backups.Where(x => !dead.Contains(x.Disc)).ToList();
@@ -181,14 +186,22 @@ public sealed class RestoreCommand : ICommand
                     meter.WriteLine($"{Head()} {text}");
                 }
 
-                // a file that is not intact, under a name that says so, with the list of what is missing
-                void KeepDamaged(string file, string path, string name, string sha, List<Salvage.Hole> holes)
+                // a file that is not intact, kept under a name that says so, with the list of what is missing (Salvage.Settle)
+                void KeptDamaged(List<Salvage.Hole> holes)
                 {
-                    File.Move(file, path + Salvage.Suffix, overwrite: true);
-                    Salvage.WriteReport(path + Salvage.ReportSuffix, name, sha, holes);
+                    string name = Path.GetFileName(target);
                     damaged++;
-                    Finished($"DAMAGED  {name}: kept as {Path.GetFileName(path)}{Salvage.Suffix}, " + (holes.Count == 0 ? "its content is not what it should be"
-                             : $"{SizeText.Bytes(holes.Sum(h => h.To - h.From))} bytes of it could not be read (see {Path.GetFileName(path)}{Salvage.ReportSuffix})"));
+                    failed++;
+                    Finished($"DAMAGED  {rel}: kept as {name}{Salvage.Suffix}, " + (holes.Count == 0 ? "its content is not what it should be"
+                             : $"{SizeText.Bytes(holes.Sum(h => h.To - h.From))} bytes of it could not be read (see {name}{Salvage.ReportSuffix})"));
+                }
+                void Restored(string file, string sha, string how)
+                {
+                    if (Hashing.SameHash(sha, f.Sha256)) File.SetLastWriteTimeUtc(file, f.ModifiedUtc);
+                    File.Move(file, target, overwrite: true);
+                    Salvage.Forget(target, sha);
+                    done++;
+                    Finished($"restored {rel}{how}");
                 }
 
                 string? inProgress = null;   // half-written file to remove if something throws
@@ -204,21 +217,50 @@ public sealed class RestoreCommand : ICommand
                         if (FetchAny(Candidates(live, whole).Prepend(whole), inProgress, whole.Sha256, rel) == null)
                         {
                             var kept = Keep(Candidates(live, whole).Prepend(whole), inProgress, whole.Sha256, rel);
+                            if (kept != null) kept = Salvage.Settle(target, inProgress, kept, rel, whole.Sha256, whole.Length, Interrupt.Token);
                             if (kept is not { Intact: true })
                             {
-                                if (kept != null) KeepDamaged(inProgress, target, rel, whole.Sha256, kept.Holes);
-                                else Finished($"FAILED   {rel}: no intact copy on the mounted discs" + (salvage ? ", and nothing of it can be read" : "  (--salvage keeps what can be read)"));
                                 inProgress = null;
+                                if (kept != null) { KeptDamaged(kept.Holes); continue; }
                                 failed++;
+                                Finished($"FAILED   {rel}: no intact copy on the mounted discs" + (!salvage ? "  (--salvage keeps what can be read)"
+                                    : ", and nothing of it can be read" + (Salvage.Earlier(target, whole.Sha256, whole.Length) != null ? $" (what an earlier run kept as *{Salvage.Suffix} stays)" : "")));
                                 continue;
                             }
-                            how = $"  (put together from what is intact in {kept.Copies} damaged copies)";
+                            how = kept.Earlier ? $"  (what an earlier run had kept as *{Salvage.Suffix} is complete now)"
+                                               : $"  (put together from what is intact in {kept.Copies} damaged copies)";
                         }
-                        if (Hashing.SameHash(whole.Sha256, f.Sha256)) File.SetLastWriteTimeUtc(inProgress, f.ModifiedUtc);
-                        File.Move(inProgress, target, overwrite: true);
+                        Restored(inProgress, whole.Sha256, how);
                         inProgress = null;
-                        done++;
-                        Finished($"restored {rel}{how}");
+                        continue;
+                    }
+
+                    // split file, joined with damaged parts by an earlier run: only the parts something is missing of are read again
+                    if (salvage && Salvage.Earlier(target, copy[0].Sha256, copy.Sum(p => p.Length)) is { Count: > 0 } missing)
+                    {
+                        string joined = copy[0].Sha256;
+                        foreach (var p in copy)
+                        {
+                            bool mounted = mounts.ContainsKey(p.Disc);
+                            if (!missing.Any(h => h.From < p.Offset + p.Length && h.To > p.Offset))
+                            {
+                                if (mounted) { meter.Total -= p.Length; toRead -= p.Length; }
+                                continue;
+                            }
+                            if (!mounted) { needDiscs[p.Disc] = needDiscs.GetValueOrDefault(p.Disc) + 1; continue; }
+                            inProgress = target + ".part";
+                            string what = $"{rel} part {p.Part}/{p.Parts}";
+                            var fresh = FetchAny(Candidates(live, p).Prepend(p), inProgress, p.ContentSha256, what) != null ? new Salvage.Result(true, [], 1)
+                                        : Keep(Candidates(live, p).Prepend(p), inProgress, p.ContentSha256, what);
+                            jobRead += p.Length;
+                            if (fresh != null && (fresh.Intact || fresh.Holes.Count > 0))   // every byte read and still not the part: nothing to take
+                                missing = Salvage.Improve(target, missing, inProgress, p.Offset, p.Length, fresh.Holes, rel, joined, Interrupt.Token);
+                            File.Delete(inProgress);
+                            inProgress = null;
+                        }
+                        if (Salvage.IsComplete(target, missing, joined, Interrupt.Token))
+                            Restored(target + Salvage.Suffix, joined, $"  (what an earlier run had kept as *{Salvage.Suffix} is complete now)");
+                        else KeptDamaged(missing);
                         continue;
                     }
 
@@ -242,14 +284,7 @@ public sealed class RestoreCommand : ICommand
                         string partName = $"{rel} part {p.Part}/{p.Parts}";
                         bool got = FetchAny(Candidates(live, p).Prepend(p), inProgress, p.ContentSha256, partName) != null;
                         if (!got && Keep(Candidates(live, p).Prepend(p), inProgress, p.ContentSha256, partName) is { } kept)
-                        {
-                            got = kept.Intact;
-                            if (!got)
-                            {
-                                File.Move(inProgress, held[i] + Salvage.Suffix, overwrite: true);
-                                Salvage.WriteReport(held[i] + Salvage.ReportSuffix, partName, p.ContentSha256, kept.Holes);
-                            }
-                        }
+                            got = Salvage.Settle(held[i], inProgress, kept, partName, p.ContentSha256, p.Length, Interrupt.Token).Intact;
                         jobRead += p.Length;
                         if (!got) { bad = true; continue; }
                         File.Move(inProgress, held[i]);
@@ -291,27 +326,25 @@ public sealed class RestoreCommand : ICommand
                     {
                         var holes = sources.Select((h, i) => (File: h, Part: copy[i])).Where(x => x.File.EndsWith(Salvage.Suffix, StringComparison.Ordinal))
                             .SelectMany(x => Salvage.ReadReport(x.File + ".txt").Select(o => new Salvage.Hole(o.From + x.Part.Offset, o.To + x.Part.Offset))).ToList();
-                        KeepDamaged(inProgress, target, rel, copy[0].Sha256, holes);
+                        File.Move(inProgress, target + Salvage.Suffix, overwrite: true);
+                        Salvage.WriteReport(target + Salvage.ReportSuffix, rel, copy[0].Sha256, holes);
                         inProgress = null;
                         foreach (string h in sources) File.Delete(h);
                         foreach (string h in held) File.Delete(h + Salvage.ReportSuffix);
-                        failed++;
+                        KeptDamaged(holes);
                         continue;
                     }
                     if (!Hashing.SameHash(joinedHash, copy[0].Sha256))
                     {
                         File.Delete(inProgress);
                         Finished($"CORRUPT  {rel}: every part is intact, but joined they do not match the file's hash " +
-                                 "(the source changed while it was being staged?). The parts are kept next to it.");
+                                 "(the source changed while it was being staged?). The parts are kept next to it; delete them before trying other copies.");
                         failed++;
                         continue;
                     }
-                    if (Hashing.SameHash(copy[0].Sha256, f.Sha256)) File.SetLastWriteTimeUtc(inProgress, f.ModifiedUtc);
-                    File.Move(inProgress, target, overwrite: true);
+                    Restored(inProgress, copy[0].Sha256, $"  (joined {copy.Count} parts)");
                     inProgress = null;
                     foreach (string h in held) File.Delete(h);
-                    done++;
-                    Finished($"restored {rel}  (joined {copy.Count} parts)");
                 }
                 catch (OperationCanceledException)
                 {

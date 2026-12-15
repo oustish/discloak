@@ -234,6 +234,7 @@ public sealed class CatalogCommand : ICommand
         }
 
         Catalog.CreateSnapshot(dir, "catalog-mirror-restore", Math.Max(1, check.Settings.HistoryKeep));
+        Catalog.DropUnfinishedSave(dir);
         Mirror.CopyCatalog(path, dir);
         var after = Catalog.Load(dir, "catalog-mirror-restore", keys);
         Console.WriteLine($"Took the catalog from the mirror: {after.Files.Count:N0} files, {after.Discs.Count:N0} discs (integrity: {after.Integrity.State}).");
@@ -325,8 +326,49 @@ public sealed class CatalogCommand : ICommand
         return 0;
     }
 
-    /// <summary>The files a catalog backup holds: the encrypted catalog, its hash list and discloak.key.</summary>
-    static IEnumerable<string> BackupFiles(string catalogDir) => Catalog.StoredFilesIn(catalogDir).Append(Catalog.IntegrityFile).Append(KeyFile.FileName);
+    /// <summary>
+    /// The files a catalog backup holds - the encrypted catalog, its hash list and discloak.key - all of the same save.
+    /// Another command may be saving meanwhile ('backup create' does not keep others out): then they are read again.
+    /// </summary>
+    static List<(string Name, byte[] Data)> ReadOneSave(string dir)
+    {
+        List<string> problems = [];
+        for (int attempt = 0; attempt < 60; attempt++)
+        {
+            if (attempt > 0) Thread.Sleep(250);
+            try
+            {
+                var files = new List<(string Name, byte[] Data)>();
+                byte[] list = File.ReadAllBytes(Path.Combine(dir, Catalog.IntegrityFile));
+                foreach (string name in Catalog.StoredFilesIn(dir)) files.Add((name, File.ReadAllBytes(Path.Combine(dir, name))));
+                problems = NotOfOneSave(files.ToDictionary(f => f.Name, f => Hashing.HashBytes(f.Data)), list);
+                if (problems.Count > 0) continue;
+                files.Add((Catalog.IntegrityFile, list));
+                // the key file last (a new key is written before the first save with it), under today's name, also from a catalog
+                // that still holds bdxl.key (written before 0.8.0)
+                files.Add((KeyFile.FileName, File.ReadAllBytes(KeyFile.PathIn(dir))));
+                return files;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { problems = [ex.Message]; }   // a file was being replaced
+        }
+        throw new UserException($"No backup was written: the files in {dir} do not belong to one save of the catalog ({string.Join("; ", problems)}). " +
+                                "If another command is running, try again when it is done; else see 'catalog check'.");
+    }
+
+    /// <summary>
+    /// Whether stored catalog files (name -> SHA-256) are those a catalog.hash.json lists: what is wrong, or nothing. Needs no
+    /// key. A list that cannot be read is itself the problem.
+    /// </summary>
+    internal static List<string> NotOfOneSave(IReadOnlyDictionary<string, string> hashes, byte[] hashList)
+    {
+        IntegrityManifest? list;
+        try { list = JsonStore.ParseObject<IntegrityManifest>(hashList, Catalog.IntegrityFile); }
+        catch (JsonException ex) { return [ex.Message]; }
+        if (list == null) return [$"{Catalog.IntegrityFile} is empty"];
+        return list.Files.Where(f => !hashes.ContainsKey(f.Key)).Select(f => $"{f.Key} is missing")
+            .Concat(hashes.Where(h => !list.Files.TryGetValue(h.Key, out string? want) || !Hashing.SameHash(want, h.Value)).Select(h => $"{h.Key} is of another save"))
+            .Order(StringComparer.Ordinal).ToList();
+    }
 
     /// <summary>
     /// Copies the encrypted catalog, its hash list and discloak.key into dir and adds .repair.json + .par (Reed-Solomon)
@@ -337,14 +379,11 @@ public sealed class CatalogCommand : ICommand
     {
         int pct = c.Opt.GetInt("parity-percent", 25);
         if (pct < 1 || pct > 50) throw new UserException("--parity-percent must be between 1 and 50.");
+        var files = ReadOneSave(c.Cat.Dir);
         Directory.CreateDirectory(dir);
 
-        foreach (string name in BackupFiles(c.Cat.Dir))
+        foreach (var (name, data) in files)
         {
-            // the key file under today's name, also from a catalog that still holds bdxl.key (written before 0.8.0)
-            string src = name == KeyFile.FileName ? KeyFile.PathIn(c.Cat.Dir) : Path.Combine(c.Cat.Dir, name);
-            if (!File.Exists(src)) continue;
-            byte[] data = File.ReadAllBytes(src);
             var meta = Rs.Protect(name, data, pct, out byte[] parity);
             File.WriteAllBytes(Path.Combine(dir, name), data);
             File.WriteAllBytes(Path.Combine(dir, name + ".par"), parity);
@@ -390,6 +429,7 @@ public sealed class CatalogCommand : ICommand
         try { meta = File.Exists(metaPath) ? JsonStore.ParseObject<RepairMeta>(DiscRead.AllBytes(metaPath, noCache), name + ".repair.json") : null; }
         catch (Exception ex) when (ex is IOException or JsonException) { throw new UserException($"Unreadable repair file for {name} ({ex.Message})."); }
         if (meta == null) throw new UserException($"Unreadable repair file for {name}.");
+        if (!meta.MakesSense) throw new UserException($"Damaged repair file for {name} (its numbers do not fit together).");
         int block = Math.Max(UncachedFile.Alignment, meta.BlockSize);   // the repair blocks: whole multiples of 4 KiB
         return Rs.Check(meta, ReadBlocks(Path.Combine(dir, name), block, noCache), ReadBlocks(Path.Combine(repairDir, name + ".par"), block, noCache));
     }
@@ -426,10 +466,21 @@ public sealed class CatalogCommand : ICommand
         string dir = Path.GetFullPath(dirArg);
         bool repair = c.Opt.Has("repair");
         int damaged = 0, lostForever = 0;
+        var hashes = new Dictionary<string, string>(StringComparer.Ordinal);
+        byte[]? hashList = null;
 
         foreach (string name in RepairNames(dir))
         {
-            var r = Load(dir, name);
+            (RsStatus Status, byte[] Data, byte[]? Parity, int BadData, int BadParity) r;
+            try { r = Load(dir, name); }
+            catch (UserException ex)
+            {
+                Console.WriteLine($"{name}: CANNOT BE CHECKED - {ex.Message}");
+                lostForever++;
+                continue;
+            }
+            if (Catalog.IsStoredName(name)) hashes[name] = Hashing.HashBytes(r.Data);
+            if (name == Catalog.IntegrityFile && r.Status != RsStatus.Unrecoverable) hashList = r.Data;
             if (r.Status == RsStatus.Ok) { Console.WriteLine($"{name}: OK"); continue; }
             if (r.Status == RsStatus.Unrecoverable)
             {
@@ -449,6 +500,12 @@ public sealed class CatalogCommand : ICommand
         }
 
         if (damaged > 0) Console.WriteLine("\nRun again with --repair to fix it in place.");
+        // made by a version before 0.15.1 while another command was saving: every file is fine, but they do not belong together
+        if (lostForever == 0 && hashList != null && NotOfOneSave(hashes, hashList) is { Count: > 0 } mixed)
+        {
+            Console.WriteLine($"\nNOT USABLE: the files are not of one save of the catalog ({string.Join("; ", mixed)}). Make a new backup.");
+            return 3;
+        }
         return lostForever > 0 ? 3 : damaged > 0 ? 1 : 0;
     }
 
@@ -466,7 +523,14 @@ public sealed class CatalogCommand : ICommand
         var loaded = new Dictionary<string, (byte[] Data, RsStatus Status)>(StringComparer.Ordinal);
         foreach (string name in RepairNames(dir))
         {
-            var r = Load(dir, name);
+            (RsStatus Status, byte[] Data, byte[]? Parity, int BadData, int BadParity) r;
+            try { r = Load(dir, name); }
+            catch (UserException) when (File.Exists(Path.Combine(dir, name)))
+            {
+                // no use of its repair data: the file may be fine all the same, which the check below (or the password) tells
+                loaded[name] = (File.ReadAllBytes(Path.Combine(dir, name)), RsStatus.Ok);
+                continue;
+            }
             if (r.Status == RsStatus.Unrecoverable) throw new UserException($"{name} is damaged beyond repair; nothing was restored.");
             loaded[name] = (r.Data, r.Status);
         }
@@ -513,6 +577,7 @@ public sealed class CatalogCommand : ICommand
                 throw new UserException("The backup does not check out: " + string.Join("; ", check.Integrity.Problems) + ". Nothing was restored.");
 
             if (existing) Catalog.CreateSnapshot(target, "catalog-backup-restore", Math.Max(1, check.Settings.HistoryKeep));
+            Catalog.DropUnfinishedSave(target);
             var inBackup = Catalog.StoredFilesIn(side).Append(Catalog.IntegrityFile).ToList();
             foreach (string name in inBackup)
             {

@@ -28,6 +28,18 @@ public class BackupRef
 
     [JsonIgnore] public bool IsDamaged => DamagedUtc != null;
 
+    /// <summary>
+    /// A part of a split file that was stored from another version of it than the other parts (SplitCheck). The part itself is
+    /// intact, so no verify can clear this: told apart from other damage by naming no packs.
+    /// </summary>
+    [JsonIgnore] public bool IsOtherVersion => IsDamaged && IsPart && DamagedAsStaged && DamagedPacks == null;
+
+    public void MarkOtherVersion()
+    {
+        (DamagedUtc, DamagedAsStaged, DamagedPacks) = (DamagedUtc ?? DateTime.UtcNow, true, null);
+        Damage = $"part {Part} of {Parts} was stored from another version of the file";
+    }
+
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool Alias { get; set; }                // identical content stored on that disc for another file (dedup)
 

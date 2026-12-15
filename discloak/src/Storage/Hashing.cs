@@ -11,17 +11,17 @@ public static class Hashing
     }
 
     /// <summary>The same, telling progress how many bytes were read so far after every block (progress of large files).</summary>
-    public static string HashFile(string path, Action<long> progress)
+    public static string HashFile(string path, Action<long> progress, IReadOnlyList<PartHasher>? parts = null)
     {
         using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, BufferSize, FileOptions.SequentialScan);
-        return Hash(fs, progress);
+        return Hash(fs, progress, parts);
     }
 
     /// <summary>The same, stopping with OperationCanceledException when ct is cancelled (checked every block).</summary>
     public static string HashFile(string path, CancellationToken ct) => HashFile(path, _ => ct.ThrowIfCancellationRequested());
 
-    /// <summary>SHA-256 of a stream from its position to its end; progress gets the bytes read so far after every block.</summary>
-    public static string Hash(Stream input, Action<long> progress)
+    /// <summary>SHA-256 of a stream from its position to its end; progress gets the bytes read so far after every block, parts the bytes.</summary>
+    public static string Hash(Stream input, Action<long> progress, IReadOnlyList<PartHasher>? parts = null)
     {
         using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         var buffer = new byte[BufferSize];
@@ -30,6 +30,7 @@ public static class Hashing
         while ((n = input.Read(buffer, 0, buffer.Length)) > 0)
         {
             sha.AppendData(buffer, 0, n);
+            if (parts != null) foreach (var p in parts) p.Append(buffer.AsSpan(0, n));
             read += n;
             progress(read);
         }

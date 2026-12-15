@@ -29,7 +29,8 @@ Requirements:
    ```
    - `--mount` checks that the disc in the drive is `DISC-0003` (and has this catalog's key) and uses the free space
      the drive reports if that is smaller. Many burning programs leave an open disc read-only for Windows, which then
-     reports 0 free; discloak then uses the catalog's figure.
+     reports 0 free; discloak then uses the catalog's figure. That is too high if a damaged pack was [burned
+     again](Guide-Backing-Up.md#if-verify-finds-a-damaged-pack) on this disc: compare with your burning program.
    - The session folder is `E:\Staging\DISC-0003.s2` (`.s3`, `.s4` … later).
 3. Burn the folder onto `DISC-0003` as its next session, continuing the file system.
 4. Verify the whole disc and record the session:

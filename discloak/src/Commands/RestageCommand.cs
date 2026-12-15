@@ -13,6 +13,9 @@ public sealed class RestageCommand : ICommand
 
         Where each pack comes from:
           - a --from folder (the old disc, a copy of it, or an interrupted restage), as it is, if its hash matches
+          - not if 'verify --deep' found that a file in it was already damaged when it was staged: such a pack is rebuilt from
+            the source files. If they are not all there, it is taken over for the other files in it, and the damaged one stays
+            recorded as damaged (exit code 2)
           - otherwise it is rebuilt from the current source files (where their hash still matches) and encrypted with the
             catalog's newest key; every rebuilt file is checked against its hash
         After 'password change --rotate-key', only a disc whose packs are all rebuilt (no --from) leaves the old key behind:
@@ -74,6 +77,24 @@ public sealed class RestageCommand : ICommand
         var buffer = new byte[DiscFormat.PackData];
         int copied = 0, olderKey = 0, rebuilt = 0, next = 0;   // next: first entry not yet behind the current pack
 
+        // packs that read back as they were staged and hold a file that was damaged by then: their hash is right, their content
+        // is not. (A part of another version of its file is not meant: no source can make it right.)
+        var spoiled = entries.Where(e => e.Copy.DamagedAsStaged && !e.Copy.IsOtherVersion).SelectMany(e => VerifyCommand.PacksOf(e.Copy)).ToHashSet();
+        var stillDamaged = new HashSet<Place>();                   // files whose spoiled packs had to be taken over
+        var sourceRight = new Dictionary<BackupRef, bool>();
+        bool CanRebuild(BackupRef copy)                            // reads the source: a pack is only given up for one that is right
+        {
+            if (sourceRight.TryGetValue(copy, out bool right)) return right;
+            if (copy.Compression == 0 || Compression.Unreadable(copy.Codec) == null)
+            {
+                meter.Show($"{disc.Label}", "checking the source of a damaged file");
+                using var source = PieceSource.Open(copy, onSource, writtenBy);
+                try { right = source != null && source.Finish() == null; }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            }
+            return sourceRight[copy] = right;
+        }
+
         try
         {
             for (int p = 1; p <= packs && !Interrupt.Requested; p++)
@@ -81,8 +102,11 @@ public sealed class RestageCommand : ICommand
                 long start = (p - 1) * DiscFormat.PackData, end = start + DiscFormat.PackData;
                 var here = entries.Skip(next).TakeWhile(e => e.Copy.At < end).Where(e => e.Copy.End > start && e.Copy.StoredSize > 0).ToList();
 
-                if (TryReuse(p, out string? sha))
+                bool isSpoiled = spoiled.Contains(p), rebuild = isSpoiled && here.All(e => CanRebuild(e.Copy));
+                if (TryReuse(p, notTheDiscsOwn: rebuild, out string? sha))
                 {
+                    if (isSpoiled && p <= disc.Packs.Count && Hashing.SameHash(sha!, disc.Packs[p - 1]))
+                        stillDamaged.UnionWith(here.Where(e => e.Copy.DamagedAsStaged && !e.Copy.IsOtherVersion).Select(e => e.Copy.Place));
                     hashes[p - 1] = sha!;
                     progress.Packs[p] = sha!;
                     copied++;
@@ -176,6 +200,7 @@ public sealed class RestageCommand : ICommand
         foreach (var b in c.Cat.Files.SelectMany(f => f.Backups).Where(b => b.Disc == disc.Label))
         {
             b.BackedUpUtc = null;
+            if (b.IsOtherVersion || stillDamaged.Contains(b.Place)) continue;   // the new disc has the same bytes there
             b.DamagedUtc = null;          // rebuilt (or copied with its hash checked): no longer damaged
             b.Damage = null;
             b.DamagedPacks = null;
@@ -204,8 +229,14 @@ public sealed class RestageCommand : ICommand
         if (olderKey > 0)
             Console.WriteLine($"{olderKey:N0} of the packs taken over are encrypted with an older key of this catalog, and stay so: whoever has that key " +
                               "(a password from before the key rotation and an old disc) can read them. Without --from every pack is rebuilt with the newest key.");
+        if (stillDamaged.Count > 0)
+        {
+            Console.WriteLine($"\nWARNING: {stillDamaged.Count:N0} file(s) were damaged before the disc was staged, and their packs could not be rebuilt (a source " +
+                              "file of something in them is gone or changed). They are damaged on this disc too and stay recorded so:");
+            foreach (var (file, _) in onDisc.Where(x => stillDamaged.Contains(x.Copy.Place)).Take(50)) Console.WriteLine($"  {file.RootName}/{file.RelPath}");
+        }
         Console.WriteLine($"Burn it, then run:  burned {disc.Label}");
-        return 0;
+        return stillDamaged.Count > 0 ? 2 : 0;
 
         void Fail(BackupRef copy, FileRecord file, string why)
         {
@@ -216,8 +247,8 @@ public sealed class RestageCommand : ICommand
         }
 
         // pack p from a --from folder, if it is the disc's own (its hash is in the catalog) or one a restage of this
-        // disc wrote and checked (in that folder's restage.json)
-        bool TryReuse(int p, out string? sha)
+        // disc wrote and checked (in that folder's restage.json). notTheDiscsOwn: only the latter - not the pack as it is on the disc
+        bool TryReuse(int p, bool notTheDiscsOwn, out string? sha)
         {
             sha = null;
             foreach (var (from, done) in reuse)
@@ -228,6 +259,7 @@ public sealed class RestageCommand : ICommand
                 {
                     string got = Hashing.CopyAndHash(src, dst, ct: Interrupt.Token);
                     bool known = p <= disc.Packs.Count && Hashing.SameHash(got, disc.Packs[p - 1]);
+                    if (known && notTheDiscsOwn) { File.Delete(dst); continue; }
                     if (known || (done != null && done.TryGetValue(p, out string? listed) && Hashing.SameHash(got, listed)))
                     {
                         sha = got.ToUpperInvariant();
