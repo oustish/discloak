@@ -30,7 +30,10 @@ Requirements:
    - `--mount` checks that the disc in the drive is `DISC-0003` (and has this catalog's key) and uses the free space
      the drive reports if that is smaller. Many burning programs leave an open disc read-only for Windows, which then
      reports 0 free; discloak then uses the catalog's figure. That is too high if a damaged pack was [burned
-     again](Guide-Backing-Up.md#if-verify-finds-a-damaged-pack) on this disc: compare with your burning program.
+     again](Guide-Backing-Up.md#if-verify-finds-a-damaged-pack) on this disc: use `--free`.
+   - `--free 12.5GB` gives the free space yourself, as your burning program shows it for this disc. Bytes are best; GB
+     counts in 1,000,000,000 and GiB in 1,073,741,824, and if your program rounds, round down. The disc's reserve is kept free of it,
+     as always. discloak remembers the figure for the next session. `plan --append` takes it too.
    - The session folder is `E:\Staging\DISC-0003.s2` (`.s3`, `.s4` … later).
 3. Burn the folder onto `DISC-0003` as its next session, continuing the file system.
 4. Verify the whole disc and record the session:
@@ -48,5 +51,5 @@ Requirements:
   the disc stays recorded).
 - While a session is staged but not burned, `lost`, `destroyed` and `restage` of that disc are refused.
 - `restage` of a disc with several sessions rebuilds it as one folder (to burn onto a new blank disc).
-- Disc size unknown (a disc brought in with `scandisc` without `--capacity`)? Use `--mount`, so the drive's free
-  space is used.
+- Disc size unknown (a disc brought in with `scandisc` without `--capacity`)? Use `--free`, or `--mount`, so
+  the drive's free space is used.

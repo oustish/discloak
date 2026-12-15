@@ -11,12 +11,15 @@ public class SizeTextTests
     [InlineData("200kb", 200_000L)]
     [InlineData("1,000", 1000L)]
     [InlineData("2M", 2L * 1024 * 1024)]
+    [InlineData("96,882,130,944", 96_882_130_944)]
     public void Parse_sizes(string text, long expected) => Assert.Equal(expected, SizeText.Parse(text));
 
     [Theory]
     [InlineData("")]
     [InlineData("GB")]
     [InlineData("5XB")]
+    [InlineData("12,5GB")]        // not 125 GB
+    [InlineData("1,2345")]
     public void Parse_rejects_nonsense(string text) => Assert.Throws<UserException>(() => SizeText.Parse(text));
 
     [Theory]

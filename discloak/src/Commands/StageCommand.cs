@@ -5,7 +5,7 @@ public sealed class StageCommand : ICommand
     public string Name => "stage";
     public string Group => CommandGroup.MakingDiscs;
     public string Summary => "Copy the next disc's worth of files into a folder, ready to burn";
-    public string Usage => "stage <destDir> [--max-discs N] [--min-fill 0.9] [--split] [--packing largest|sequential] [--with-catalog] [--without-program] [--append <label> [--mount <path>]]" +
+    public string Usage => "stage <destDir> [--max-discs N] [--min-fill 0.9] [--split] [--packing largest|sequential] [--with-catalog] [--without-program] [--append <label> [--free <size>] [--mount <path>]]" +
                            " | " + StageRefresh.Usage;
     public bool Interruptible => true;
     public string Details => """
@@ -47,6 +47,9 @@ public sealed class StageCommand : ICommand
                              <destDir>/L.s2/ (s3, s4 ... later) with packs that continue the disc's numbering, their own
                              manifest (manifest.s2.enc: only these files; the earlier ones stay), packs.sha256 and disc.json
                              (both replace the old ones) and, with --with-catalog, _catalog
+          --free SIZE        with --append: the free space of the disc as your burning program shows it (bytes, or 12.5GB,
+                             11.6GiB), instead of the catalog's figure. Needed where that is wrong: after a damaged pack was
+                             burned again, or any session that 'stage' did not make. The catalog remembers it
           --mount P          with --append: the disc is in the drive at P - its label and key are checked, and the free space
                              the drive reports is used if it is smaller
           The disc must not be finalized, and the burning program must continue the disc's file system (multisession /
@@ -82,6 +85,7 @@ public sealed class StageCommand : ICommand
         if (c.Args.Count != 1) throw new UserException("Usage: " + Usage);
         string destDir = Path.GetFullPath(c.Args[0]);
         if (c.Opt.Get("append") is { } appendTo) return Append(c, destDir, appendTo);
+        if (c.Opt.Has("free")) throw new UserException("--free goes with --append <label>: the free space of that disc.");
         int maxDiscs = c.Opt.GetInt("max-discs", 1);
         double minFill = double.Parse(c.Opt.GetOr("min-fill", "0"), CultureInfo.InvariantCulture);
         var plan = c.Arc.MakePlan(c.Opt.Has("split"), programSpace: DiscProgram.SpaceFor(c.Opt), packing: Packing.For(c.Opt, c.Settings), repairSpace: DiscRepair.SpaceOnDisc());
@@ -201,11 +205,11 @@ public sealed class StageCommand : ICommand
         // the catalog's newest key, also on a disc from before a key rotation: whoever has the old key must not read what is
         // stored now. Each pack and manifest names its key, and the session's discloak.key holds all of them
         var key = c.Key;
-        long occupiedBefore = AppendTarget.Occupied(disc);
+        long occupiedBefore = target.Measured ?? AppendTarget.Occupied(disc);
         var session = new AppendSession
         {
             Number = target.Session, CreatedUtc = DateTime.UtcNow, FileCountBefore = disc.FileCount, UsedBytesBefore = disc.UsedBytes,
-            OccupiedBytesBefore = disc.OccupiedBytes, PacksBefore = disc.Packs.Count, KeyIdBefore = disc.KeyId
+            OccupiedBytesBefore = target.Measured ?? disc.OccupiedBytes, PacksBefore = disc.Packs.Count, KeyIdBefore = disc.KeyId
         };
         disc.KeyId = key.KeyId;
         disc.PendingAppend = session;

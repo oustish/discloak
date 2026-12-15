@@ -177,6 +177,65 @@ public class AppendTests : IDisposable
     }
 
     [Fact]
+    public void The_free_space_the_burning_program_shows_counts_instead_of_the_catalog_s_and_is_remembered()
+    {
+        tmp.RandomFile("src/a.bin", 100_000);
+        FirstDisc();
+        var before = Disc1;
+        long real = DiscSize - before.OccupiedBytes - 200_000;                              // a session burned without discloak
+        tmp.RandomFile("src/large.bin", (int)DiscFormat.Room(real - 100_000) + 1, seed: 2); // fits by the catalog's figure, not really
+        tmp.RandomFile("src/small.bin", 50_000, seed: 3);
+        Scan();
+        Assert.Equal(0, Discloak("plan", "--append", "DISC-0001", "--without-program"));
+        string free = real.ToString(CultureInfo.InvariantCulture);
+        Assert.Equal(2, Discloak("plan", "--append", "DISC-0001", "--without-program", "--free", free));
+        Assert.Equal(before.OccupiedBytes, Disc1.OccupiedBytes);                            // plan changes nothing
+        Assert.Equal(0, Discloak("stage", tmp.File("stg"), "--append", "DISC-0001", "--without-program", "--free", free));
+        Assert.True(DiscSpace.Folder(Session2) <= real);
+        Assert.Empty(Cat().Files.Single(f => f.RelPath == "large.bin").Backups);
+        Assert.Single(Cat().Files.Single(f => f.RelPath == "small.bin").Backups);
+        Assert.Equal(0, Discloak("stage", "refresh", Session2));                             // counts from the same figure
+        Assert.True(DiscSize - Disc1.OccupiedBytes < real);
+
+        Assert.Equal(0, Discloak("discard", "DISC-0001"));
+        Assert.Equal(real, DiscSize - Disc1.OccupiedBytes);                                  // still known without --free
+        Assert.Equal(2, Discloak("plan", "--append", "DISC-0001", "--without-program"));
+    }
+
+    [Fact]
+    public void Free_space_may_be_more_than_the_catalog_s_figure_but_not_more_than_the_disc_can_have()
+    {
+        tmp.RandomFile("src/a.bin", 100_000);
+        FirstDisc();
+        long known = DiscSize - Disc1.OccupiedBytes, most = DiscSize - Disc1.Packs.Count * DiscFormat.PackFileSize;
+        tmp.RandomFile("src/new.bin", (int)DiscFormat.Room(known - 100_000 - DiscRepair.SpaceOnDisc()) + 20_000, seed: 2);
+        Scan();
+        string[] plan = ["plan", "--append", "DISC-0001", "--without-program"];
+        Assert.Equal(1, Discloak([.. plan, "--free", (most + 1).ToString(CultureInfo.InvariantCulture)]));
+        Assert.Equal(1, Discloak([.. plan, "--free", "0,9MB"]));
+        Assert.Equal(1, Discloak([.. plan, "--free"]));
+        Assert.Equal(1, Discloak("plan", "--free", "900KB"));                                // only with --append
+        Assert.Equal(1, Discloak("stage", tmp.File("stg"), "--free", "900KB"));
+        Assert.Equal(0, Discloak([.. plan, "--free", most.ToString(CultureInfo.InvariantCulture)]));
+        Assert.True(most > known);
+    }
+
+    [Fact]
+    public void A_disc_of_unknown_size_takes_a_session_with_the_free_space_given()
+    {
+        tmp.RandomFile("src/a.bin", 100_000);
+        FirstDisc();
+        var cat = Cat();
+        cat.Discs.Single().Capacity = null;
+        cat.Save();
+        tmp.RandomFile("src/new.bin", 50_000, seed: 2);
+        Scan();
+        Assert.Equal(1, Discloak("stage", tmp.File("stg"), "--append", "DISC-0001"));
+        Assert.Equal(0, Discloak("stage", tmp.File("stg"), "--append", "DISC-0001", "--free", "800KB"));
+        Assert.True(DiscSpace.Folder(Session2) <= 800_000);
+    }
+
+    [Fact]
     public void Discard_takes_back_only_the_appended_session()
     {
         tmp.RandomFile("src/a.bin", 100_000);

@@ -83,13 +83,14 @@ N = 1–9 (default 1). Planning counts staged and burned discs; `copies list`, `
 ### plan
 Which pending files would go on which blank disc. Changes nothing.
 ```
-discloak plan [--split] [--packing largest|sequential] [--append <label> [--mount <path>]]
+discloak plan [--split] [--packing largest|sequential] [--append <label> [--free <size>] [--mount <path>]]
 ```
 | Option | |
 |---|---|
 | `--split` | cut files larger than every blank disc into parts |
 | `--packing P` | this run only: `largest` or `sequential` ([Packing](Concepts.md#packing)); default: the setting `packing` |
 | `--append <label>` | what a new session of this burned disc would hold |
+| `--free <size>` | with `--append`: the free space your burning program shows for the disc, instead of the catalog's figure |
 | `--mount <path>` | with `--append`: the disc is in the drive (label checked, drive's free space used) |
 
 Exit code 2: not everything fits. It says which packing it used; with `sequential` it shows where each disc's stretch
@@ -123,7 +124,7 @@ discloak ignore apply
 ### stage
 Write the next disc folder(s), ready to burn.
 ```
-discloak stage <destDir> [--max-discs N] [--min-fill 0.9] [--split] [--with-catalog] [--without-program] [--append <label> [--mount <path>]]
+discloak stage <destDir> [--max-discs N] [--min-fill 0.9] [--split] [--with-catalog] [--without-program] [--append <label> [--free <size>] [--mount <path>]]
 ```
 | Option | |
 |---|---|
@@ -134,6 +135,7 @@ discloak stage <destDir> [--max-discs N] [--min-fill 0.9] [--split] [--with-cata
 | `--with-catalog` | add a catalog backup with repair data (`_catalog\`) |
 | `--without-program` | leave out `_program\` (below): its room on the disc goes to files |
 | `--append <label>` | a new session for a burned, not finalized disc ([Appending](Guide-Appending.md)) |
+| `--free <size>` | with `--append`: the free space your burning program shows for the disc (`12.5GB`, `11.6GiB`, or bytes), instead of the catalog's figure; the catalog remembers it |
 | `--mount <path>` | with `--append`: the disc is in the drive |
 
 Folder: `<destDir>\<label>\` (`<label>.s2` … for sessions) holding the packs `data\NNN\NNNNNN.pack` (64 MiB each; a
