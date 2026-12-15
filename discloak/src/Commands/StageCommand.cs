@@ -21,12 +21,15 @@ public sealed class StageCommand : ICommand
           discloak.key              the master key, wrapped by today's password
           README.txt                the formats, to read the disc without discloak
           _repair/                  repair data for the manifest, discloak.key and disc.json: they can be rebuilt when up to a
-                                    fifth of them is damaged. About 17 MB; plan keeps room for it
+                                    fifth of them is damaged. About 17 MB; plan keeps room for it (unless a file or part
+                                    needs the whole disc: then the manifest goes without)
           _program/                 the program that staged it (discloak.exe, self-contained, about 37 MB), its source code
                                     and the licenses, so the disc can be read with nothing else; plan keeps room for it
           _catalog/                 with --with-catalog: a catalog backup with repair data
         Every file is checked against its hash as it is read. A file that changed since 'scan' or cannot be read is left out;
         the space it took in its pack stays unused, and stage ends with exit code 2.
+        Before parts of a split file are stored, the whole file is read once: only that shows that it is still what 'scan'
+        read, and that its parts already on discs belong to the same version.
 
         Options:
           --max-discs N      stage up to N discs (default 1): the fullest first; of discs equally full (to 0.1%), the one with
@@ -110,6 +113,7 @@ public sealed class StageCommand : ICommand
             Console.WriteLine($"Note: {plan.Unplaced.Count:N0} pending file(s) do not fit on the registered blank discs (see 'plan').\n");
 
         int overfull = 0, leftOut = 0;
+        var splits = new SplitSources(c.Cat);
         for (int n = 0; n < chosen.Count; n++)
         {
             var bin = chosen[n];
@@ -124,7 +128,7 @@ public sealed class StageCommand : ICommand
                 Capacity = bin.Blank.Capacity, Reserve = bin.Blank.Reserve, Cost = bin.Blank.Cost, KeyId = c.Key.KeyId
             };
             c.Cat.Discs.Add(disc);
-            var manifest = StorePieces(disc, dir, bin.Pieces, c.Key, c.Settings, out int left);
+            var manifest = StorePieces(disc, dir, bin.Pieces, c.Key, c.Settings, splits, out int left);
             leftOut += left;
             bool cutShort = Interrupt.Requested;
             int notStarted = chosen.Count - n - 1;
@@ -135,7 +139,7 @@ public sealed class StageCommand : ICommand
                 if (Directory.Exists(dir)) Directory.Delete(dir, true);
                 Console.WriteLine($"{label}: nothing could be staged.");
                 c.Settings.LabelCounter = labelCounter;
-                SaveRereads(c, bin.Pieces);
+                SaveRereads(c, bin.Pieces, splits);
                 if (cutShort) return Stopped($"Nothing was staged on {label}.", notStarted + 1);
                 continue;
             }
@@ -154,6 +158,7 @@ public sealed class StageCommand : ICommand
                 overfull++;
             }
 
+            if (Interrupt.Requested) splits.PrintOtherVersions();
             if (Interrupt.Requested)
                 return Stopped(cutShort
                     ? $"{label} holds {disc.FileCount:N0} of its {bin.Pieces.Count:N0} planned files ({SizeText.Bytes(disc.UsedBytes)} of " +
@@ -164,7 +169,8 @@ public sealed class StageCommand : ICommand
 
         Console.WriteLine("\nBurn each staged folder, then run:  burned <label>   (and optionally: verify <label> <mountPath>)");
         PrintLeftOut(leftOut);
-        return overfull + leftOut > 0 ? 2 : 0;
+        splits.PrintOtherVersions();
+        return overfull + leftOut + splits.OtherVersions.Count > 0 ? 2 : 0;
     }
 
     /// <summary>stage --append: the pending files that fit go into one more session of a burned disc.</summary>
@@ -204,7 +210,8 @@ public sealed class StageCommand : ICommand
         disc.KeyId = key.KeyId;
         disc.PendingAppend = session;
         disc.Sessions = session.Number;
-        var manifest = StorePieces(disc, dir, bin.Pieces, key, c.Settings, out int leftOut);   // its packs continue the disc's numbering
+        var splits = new SplitSources(c.Cat);
+        var manifest = StorePieces(disc, dir, bin.Pieces, key, c.Settings, splits, out int leftOut);   // its packs continue the disc's numbering
         bool cutShort = Interrupt.Requested;
 
         if (disc.FileCount == session.FileCountBefore)
@@ -215,7 +222,8 @@ public sealed class StageCommand : ICommand
             disc.Packs.RemoveRange(session.PacksBefore, disc.Packs.Count - session.PacksBefore);
             if (Directory.Exists(dir)) Directory.Delete(dir, true);
             Console.WriteLine($"{disc.Label}: nothing could be staged.");
-            SaveRereads(c, bin.Pieces);
+            SaveRereads(c, bin.Pieces, splits);
+            splits.PrintOtherVersions();
             return cutShort ? Stopped($"Nothing was staged for {disc.Label}.", 0) : 2;
         }
 
@@ -241,7 +249,8 @@ public sealed class StageCommand : ICommand
         Console.WriteLine($"\nBurn the folder onto {disc.Label} as its next session - the burning program must continue the disc's " +
                           $"file system (multisession / import previous session) - then run:  burned {disc.Label}");
         PrintLeftOut(leftOut);
-        return leftOut > 0 ? 2 : 0;
+        splits.PrintOtherVersions();
+        return leftOut + splits.OtherVersions.Count > 0 ? 2 : 0;
     }
 
     static void PrintLeftOut(int count)
@@ -249,10 +258,51 @@ public sealed class StageCommand : ICommand
         if (count > 0) Console.WriteLine($"\n{count:N0} planned file(s) were left out (see above) and stay pending: run 'scan', then stage again.");
     }
 
-    /// <summary>Nothing was staged, so nothing is saved but this: which files the next scan has to read again.</summary>
-    static void SaveRereads(Ctx c, List<Piece> pieces)
+    /// <summary>Nothing was staged, so nothing is saved but this: which files the next scan has to read again, and parts of another version.</summary>
+    static void SaveRereads(Ctx c, List<Piece> pieces, SplitSources splits)
     {
-        if (pieces.Any(p => p.File.Reread)) c.Cat.Save();
+        if (pieces.Any(p => p.File.Reread) || splits.OtherVersions.Count > 0) c.Cat.Save();
+    }
+
+    /// <summary>
+    /// The split files of one run: each is read whole once, before its first part is stored, which tells whether it is still
+    /// what 'scan' hashed and what its parts have to be - also those already on discs.
+    /// </summary>
+    sealed class SplitSources(Catalog cat)
+    {
+        readonly Dictionary<(FileRecord, long), string[]?> known = new();
+
+        /// <summary>Parts on discs found to be of another version of their file.</summary>
+        public List<string> OtherVersions { get; } = new();
+
+        public bool Knows(Piece p) => known.ContainsKey((p.File, PartSize(p)));
+
+        static long PartSize(Piece p) => p.Part < p.Parts ? p.Length : p.Offset / (p.Part - 1);
+
+        /// <summary>The hash part p has to have; null if the file is no longer what 'scan' read.</summary>
+        public string? Expected(Piece p, string path, Action<long> progress)
+        {
+            long size = PartSize(p);
+            if (!known.TryGetValue((p.File, size), out var parts))
+            {
+                using var hasher = new PartHasher(size);
+                string whole = Hashing.HashFile(path, progress, [hasher]);
+                known[(p.File, size)] = parts = Hashing.SameHash(whole, p.File.Sha256) ? hasher.Complete() : null;
+                if (parts != null)
+                    OtherVersions.AddRange(SplitCheck.MarkOtherVersions(cat, p.File.Sha256, size, parts)
+                        .Select(b => $"{p.File.RootName}/{p.File.RelPath}{SplitLayout.Suffix(b.Part, b.Parts)} on {b.Disc}"));
+            }
+            return parts?[p.Part - 1];
+        }
+
+        public void PrintOtherVersions()
+        {
+            if (OtherVersions.Count == 0) return;
+            Console.WriteLine($"\nWARNING: {OtherVersions.Count:N0} part(s) of split files already on discs are of another version of the file than the one there now:");
+            foreach (string part in OtherVersions.Take(50)) Console.WriteLine("  " + part);
+            Console.WriteLine("The file was changed between the stagings of its parts by something that kept its time, so it could not have been restored.\n" +
+                              "These parts no longer count and are pending again: stage once more.");
+        }
     }
 
     static bool HasData(Bin b) => b.Pieces.Any(p => p.Length > 0);
@@ -267,7 +317,8 @@ public sealed class StageCommand : ICommand
     /// added to the disc. Returns the manifest lines of the stored copies. If not one byte was stored, nothing is recorded
     /// (not the empty files either: there would be no pack, and nothing to burn). leftOut: pieces that could not be stored.
     /// </summary>
-    static List<ManifestLine> StorePieces(DiscRecord disc, string dir, IEnumerable<Piece> pieces, MasterKey key, Settings settings, out int leftOut)
+    static List<ManifestLine> StorePieces(DiscRecord disc, string dir, IEnumerable<Piece> pieces, MasterKey key, Settings settings,
+                                          SplitSources splits, out int leftOut)
     {
         leftOut = 0;
         var manifest = new List<ManifestLine>();
@@ -292,14 +343,42 @@ public sealed class StageCommand : ICommand
             // to be told to: a program that keeps the time (VeraCrypt does), or the source drive returns other bytes
             string Changed()
             {
-                if (p.IsPart || !SameAsScanned(src, f)) return ": changed since last scan - not staged. Re-run 'scan'.";
+                if (!SameAsScanned(src, f)) return ": changed since last scan - not staged. Re-run 'scan'.";
                 f.Reread = true;
                 return ": its content is not what 'scan' read, although its size and time are the same - not staged. The next 'scan' reads it again.";
             }
 
-            // a part cannot be checked against the whole file's hash, so the source must be exactly as scanned
-            // (same size and time - the rule 'scan' uses), before and after the copy
+            // a part cannot be checked against the whole file's hash: the whole file is, before its first part is stored, and
+            // gives the hashes its parts have to have. Its size and time are looked at first, which is quicker
             if (p.IsPart && !SameAsScanned(src, f)) { Done(Changed()); leftOut++; continue; }
+            string? expected = f.Sha256;
+            if (p.IsPart)
+            {
+                bool read = !splits.Knows(p);
+                if (read) meter.Total += f.Size;
+                try
+                {
+                    expected = splits.Expected(p, src, done =>
+                    {
+                        Interrupt.Token.ThrowIfCancellationRequested();
+                        meter.Show(disc.Label, $"{f.RootName}/{f.RelPath}: reading the whole file ({StatusLine.Percent(done, f.Size)})", done);
+                    });
+                }
+                catch (OperationCanceledException)
+                {
+                    Done(": stopped (Ctrl+C) - not staged");
+                    break;
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    meter.Total -= f.Size;
+                    Done($": FAILED: {ex.Message}");
+                    leftOut++;
+                    continue;
+                }
+                if (read) meter.Done += f.Size;
+                if (expected == null) { Done(Changed()); leftOut++; continue; }
+            }
 
             long at = packs.Position;
             string plainHash;
@@ -330,7 +409,7 @@ public sealed class StageCommand : ICommand
                 continue;
             }
 
-            if (p.IsPart ? !SameAsScanned(src, f) : !Hashing.SameHash(plainHash, f.Sha256)) { Done(Changed()); leftOut++; continue; }
+            if (!Hashing.SameHash(plainHash, expected)) { Done(Changed()); leftOut++; continue; }
 
             var copy = new BackupRef
             {

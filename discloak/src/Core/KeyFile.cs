@@ -98,7 +98,9 @@ public sealed class KeyFile
         try
         {
             var direct = Parse(File.ReadAllBytes(path), path);
-            return direct.Password is { } d && repaired.Password is { } r && IsAnother(d, r) ? direct : repaired;
+            return direct.Password is { } d && repaired.Password is { } r && IsAnother(d, r) ||
+                   // the same password, but a recovery key made since (no damage adds an envelope)
+                   direct.Recovery is { } dr && (repaired.Recovery is not { } rr || IsAnother(dr, rr)) ? direct : repaired;
         }
         catch (Exception ex) when (ex is InvalidDataException or IOException) { return repaired; }
     }

@@ -64,6 +64,7 @@ public sealed class PlanCommand : ICommand
             int parts = bin.Pieces.Count(p => p.IsPart);
             Console.WriteLine($"  {bin.Blank.Id}  {bin.Blank.Capacity,18:N0} B disc: {bin.Pieces.Count,8:N0} files, {bin.Used,18:N0} bytes " +
                               $"({100.0 * bin.Used / bin.Usable:F1}% of usable)" + (parts > 0 ? $"  incl. {parts} part(s) of split files" : ""));
+            if (bin.Widened) Console.WriteLine("          no room for the manifest's repair data: a file or part on it needs the whole disc");
             if (plan.Packing == Packing.Sequential)   // where the disc's stretch of the sequence starts and ends
                 Console.WriteLine($"          from {bin.Pieces[0].Name}\n          to   {bin.Pieces[^1].Name}");
         }

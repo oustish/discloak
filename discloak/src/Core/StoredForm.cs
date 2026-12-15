@@ -41,7 +41,7 @@ public static class StoredForm
     }
 
     /// <summary>What 'scan' needs in one read: the file's SHA-256 and the size of its stored form at `level` (progress: bytes read).</summary>
-    public static (string Sha256, long Stored) HashAndMeasure(string path, int level, Action<long> progress)
+    public static (string Sha256, long Stored) HashAndMeasure(string path, int level, Action<long> progress, IReadOnlyList<PartHasher>? parts = null)
     {
         using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, Block, FileOptions.SequentialScan);
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
@@ -52,6 +52,7 @@ public static class StoredForm
         while ((n = input.ReadAtLeast(block, Block, throwOnEndOfStream: false)) > 0)
         {
             hash.AppendData(block, 0, n);
+            if (parts != null) foreach (var p in parts) p.Append(block.AsSpan(0, n));
             stored += zstd.Wrap(block.AsSpan(0, n)).Length;
             read += n;
             progress(read);

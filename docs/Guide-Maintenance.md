@@ -38,7 +38,8 @@ discloak scan D:\Photos --full     # hash everything again, even files that look
 - **Damage on the source drive**, which changes no time at all.
 
 `discloak scan --full` reads everything and finds both: run it now and then (once or twice a year, say). `stage` finds
-them too, for the files it stages, since it checks each against its hash: it leaves the file out, and the next `scan`
+them too, for the files it stages, since it checks each against its hash (a [split file](Guide-Large-Files.md) as a
+whole, before its parts): it leaves the file out, and the next `scan`
 reads it again. Either way `scan` names the files in a WARNING. If you did not change them, the version on your disc may
 be the good one: `discloak find <file>`, restore it and compare.
 
@@ -135,6 +136,9 @@ discloak catalog backup create F:\safe                       # F:\safe\catalog-<
 discloak catalog backup verify F:\safe\catalog-20261030-1200 # check (no password needed)
 discloak catalog backup verify F:\safe\catalog-20261030-1200 --repair
 ```
+
+Other commands may run meanwhile: the backup is always of one save of the catalog. Versions before 0.15.1 could mix two;
+`backup verify` finds that (`NOT USABLE`).
 
 Restoring one: [Disaster Recovery](Guide-Disaster-Recovery.md#the-catalog-is-damaged-or-fails-its-check).
 

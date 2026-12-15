@@ -22,6 +22,8 @@ public sealed class ScanCommand : ICommand
             copies on discs, its history) moves to the new path
           - a file whose content changed while its size and time did not is named in a warning. Only a file that is read again
             shows that: one 'stage' found changed, or every file with --full
+          - when a split file is read, its parts on discs are checked with it: a part stored from another version of the file no
+            longer counts, and is pending again
           - links and junctions are not followed, so what they point to is not backed up here; they are counted and listed
           - files matching an ignore rule ('ignore') are catalogued as ignored: not hashed, never staged
           - for files that will be stored compressed ('compression'), the same read counts the exact size of their compressed
@@ -59,6 +61,8 @@ public sealed class ScanCommand : ICommand
         public long Stored;                        // that size
         public bool CountOnly;                     // unchanged, read again only to count the compressed size
         public string? Error;
+        public long[] PartSizes = [];              // the file is on discs in parts of these sizes: ...
+        public string[][] PartHashes = [];         // ... what its parts are, as it was read now
         public long BytesRead;                     // written by the hashing thread, read for progress
     }
 
@@ -76,6 +80,7 @@ public sealed class ScanCommand : ICommand
         public List<string> Unreadable = new();    // files and folders that could not be read, with the reason
         public List<string> Links = new();         // links and junctions: not followed
         public List<string> SilentlyChanged = new();   // other content, the same size and time
+        public List<string> OtherParts = new();    // parts on discs that are of another version of their file
     }
 
     static string NormalizeRoot(string arg)
@@ -167,6 +172,13 @@ public sealed class ScanCommand : ICommand
             Console.WriteLine("Either a program changed them and kept the time (VeraCrypt does that to its containers), or they were damaged on the\n" +
                               "source drive. They count as changed, so they are pending again; the version already on a disc stays there ('find').\n" +
                               "If you did not change them, compare them with that one before relying on the new version.");
+        }
+        if (totals.OtherParts.Count > 0)
+        {
+            Console.WriteLine($"\nWARNING: {totals.OtherParts.Count:N0} part(s) of split files on discs are of another version of the file than its other parts:");
+            List(totals.OtherParts, 50);
+            Console.WriteLine("The file was changed between the stagings of its parts by something that kept its time, so it could not have been restored.\n" +
+                              "These parts no longer count and are pending again: the next 'stage' stores them.");
         }
         if (totals.Unreadable.Count > 0)
         {
@@ -285,7 +297,8 @@ public sealed class ScanCommand : ICommand
                 }
                 work.Add(new WorkItem
                 {
-                    Index = work.Count, FullPath = fi.FullName, Rel = rel, Size = size, Mtime = mtime, Rec = rec, Level = level, CountOnly = !needsHash
+                    Index = work.Count, FullPath = fi.FullName, Rel = rel, Size = size, Mtime = mtime, Rec = rec, Level = level, CountOnly = !needsHash,
+                    PartSizes = rec == null ? [] : SplitCheck.PartSizes(rec)
                 });
             }
         }
@@ -307,6 +320,7 @@ public sealed class ScanCommand : ICommand
                 {
                     var w = work[i];
                     active[w] = 0;
+                    var parts = w.PartSizes.Select(s => new PartHasher(s)).ToList();
                     try
                     {
                         // the folder listing can show an old size (hard links, files another program keeps open): take
@@ -319,15 +333,20 @@ public sealed class ScanCommand : ICommand
                             if (Interrupt.Requested) throw new OperationCanceledException();   // a large file stops mid-way
                             if (read > w.Size) throw new IOException(BeingWritten);            // growing: it would be read without end
                         }
-                        if (w.Level > 0) (w.Hash, w.Stored) = StoredForm.HashAndMeasure(w.FullPath, w.Level, Progress);
-                        else w.Hash = Hashing.HashFile(w.FullPath, Progress);
+                        if (w.Level > 0) (w.Hash, w.Stored) = StoredForm.HashAndMeasure(w.FullPath, w.Level, Progress, parts);
+                        else w.Hash = Hashing.HashFile(w.FullPath, Progress, parts);
                         if (Volatile.Read(ref w.BytesRead) != w.Size || SizeAndTime(w.FullPath) != (size, mtime))
                             throw new IOException(BeingWritten);   // the hash would be of neither the old nor the new content
+                        w.PartHashes = parts.Select(p => p.Complete()).ToArray();
                         results.Add(w);
                     }
                     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { w.Error = ex.Message; results.Add(w); }
                     catch (OperationCanceledException) { }
-                    finally { active.TryRemove(w, out _); }
+                    finally
+                    {
+                        active.TryRemove(w, out _);
+                        foreach (var p in parts) p.Dispose();
+                    }
                 }
             }
             finally
@@ -376,6 +395,11 @@ public sealed class ScanCommand : ICommand
                     }
                     else if (w.CountOnly) t.Counted++;
                     else t.Unchanged++;
+
+                    if (Hashing.SameHash(rec.Sha256, hash))   // the same content as its parts on discs should be of
+                        for (int i = 0; i < w.PartSizes.Length; i++)
+                            t.OtherParts.AddRange(SplitCheck.MarkOtherVersions(c.Cat, hash, w.PartSizes[i], w.PartHashes[i])
+                                .Select(b => $"{name}/{w.Rel}{SplitLayout.Suffix(b.Part, b.Parts)} on {b.Disc}"));
 
                     rec.Size = w.Size;
                     rec.ModifiedUtc = w.Mtime;

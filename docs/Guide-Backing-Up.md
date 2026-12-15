@@ -95,10 +95,9 @@ damage may lie in another file's part of the pack). A marked copy:
 One kind of damage is different: **damage already in what was staged**. `--deep` finds a file damaged although every
 one of its packs reads back exactly as staged (their hashes match): what was written was already wrong (a memory error
 while staging, for example). Reading the packs again cannot change that, so only a `--deep` check of the whole file
-clears such a mark, and burning the packs again, or `restage --from` (which reuses packs whose hash matches), would
-bring the damage back. `verify` says so: on a disc not burned yet, `discard` it and stage again; on a burned disc,
-the files still on their source are pending again already, and `restage <label> <dir>` without `--from` rebuilds
-every pack from the source files. `find` shows such a copy as `already in what was staged`.
+clears such a mark, and burning the packs again would bring the damage back. `verify` says so: on a disc not burned
+yet, `discard` it and stage again; on a burned disc, the files still on their source are pending again already, and
+`restage <label> <dir> --from <the disc>` rebuilds those packs from the source files (if it cannot, the mark stays). `find` shows such a copy as `already in what was staged`.
 
 ### A new disc, not marked as burned yet
 
@@ -120,7 +119,9 @@ Keep the staging folder, and do not finalize the disc. If the disc has room left
 
 This needs 64 MiB of free space per pack, plus what a session costs on the medium (it depends on the burning
 program; a few MB). To always keep room for it, add it to the reserve ([Concepts › Reserve](Concepts.md#reserve)).
-A later `stage --append` to this disc should be given `--mount`, so that it sees the space the repair session took.
+The catalog does not know of the space the repair session took. A later `stage --append` to this disc sees it only with
+`--mount`, and only if Windows reports free space for the disc, which it often does not for an open one. So look at the free
+space your burning program shows before burning such a session: if the folder is larger, `discard` the session.
 If many packs fail, or the same ones fail again, the disc (or the burn) is bad: burn the folder onto a new disc.
 
 ### An older disc (marked as burned)

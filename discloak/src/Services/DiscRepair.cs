@@ -39,17 +39,42 @@ public static class DiscRepair
     }
 
     /// <summary>
-    /// Writes the folder for a staged session if the disc has `room` bytes left for it (null: not known, it is written).
-    /// Returns what it takes (0: left out, which is said).
+    /// Writes the folder for a staged session, as far as the disc has `room` bytes left for it (null: not known, all of it):
+    /// without room for all of it, only the data of the two small files (some 25 KB). An added session always gets that, from
+    /// the disc's reserve if need be: it replaces both files, and the data an earlier session left would be for the old ones.
+    /// Returns the part of the room it takes (what is left out is said).
     /// </summary>
     public static long Write(string discDir, int session, long? room)
     {
+        string dir = Path.Combine(discDir, FolderName), manifest = DiscFiles.ManifestFor(session);
         foreach (string name in FilesOf(session)) WriteFor(discDir, name);
         long space = SpaceOf(discDir);
         if (room is not long limit || space <= limit) return space;
-        Directory.Delete(Path.Combine(discDir, FolderName), true);
+        foreach (string file in new[] { ".par", ".repair.json" }) File.Delete(Path.Combine(dir, manifest + file));
+        long small = SpaceOf(discDir);
+        if (small <= limit || session > 1)
+        {
+            Console.WriteLine($"Note: {FolderName} has no repair data for {manifest}: the disc has no room left for it ({SizeText.Bytes(space - small)} bytes).");
+            return Math.Clamp(limit, 0, small);
+        }
+        Directory.Delete(dir, true);
         Console.WriteLine($"Note: no {FolderName} folder: the disc has no room left for the repair data of its manifest and key file ({SizeText.Bytes(space)} bytes).");
         return 0;
+    }
+
+    /// <summary>
+    /// The repair data of disc.json is of an earlier session than disc.json itself: a later one came without its own (0.15.0, if
+    /// the disc had no room for it). Then what it has for discloak.key is of that session too.
+    /// </summary>
+    public static bool IsOfEarlierSession(string discDir, bool noCache = false)
+    {
+        try
+        {
+            return Read(discDir, DiscFiles.InfoName, noCache) is { } bytes && JsonStore.ParseObject<DiscInfo>(bytes, DiscFiles.InfoName) is { } then &&
+                   JsonStore.ReadObject<DiscInfo>(Path.Combine(discDir, DiscFiles.InfoName)) is { } now &&
+                   then.Label.Equals(now.Label, StringComparison.OrdinalIgnoreCase) && then.Sessions < now.Sessions;
+        }
+        catch (Exception ex) when (ex is JsonException or IOException) { return false; }
     }
 
     /// <summary>The repair data of one file in the disc folder, as the file is now.</summary>
@@ -73,6 +98,6 @@ public static class DiscRepair
             var r = CatalogCommand.Load(discDir, name, noCache, repairDir: dir);
             return r.Status == RsStatus.Unrecoverable ? null : r.Data;
         }
-        catch (Exception ex) when (ex is UserException or IOException) { return null; }
+        catch (Exception ex) when (ex is UserException or IOException or UnauthorizedAccessException) { return null; }
     }
 }

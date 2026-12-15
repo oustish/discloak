@@ -334,7 +334,8 @@ discloak restage <label> <destDir> [--from dirA;dirB] [--allow-partial]
 | `--from` | folders holding the disc's packs: the damaged disc itself, a copy of it, or a `.partial` folder |
 | `--allow-partial` | stage even if some files cannot be rebuilt (they are dropped from the disc's record) |
 
-Same layout as before: a pack whose hash matches is copied as it is; any other is rebuilt from the source files and
+Same layout as before: a pack whose hash matches is copied as it is (unless a file in it was already damaged when it was
+staged and can be rebuilt; exit code 2: it could not, and stays marked); any other is rebuilt from the source files and
 encrypted with the catalog's newest key. After a [key rotation](Guide-Security.md#rotating-the-master-key), packs taken over keep
 the old key, and `restage` says how many do. The disc becomes *staged* until `burned`. Ctrl+C keeps `<label>.partial` for `--from`.
 Every pack is printed when it is written, with the progress, speed and time left
@@ -387,7 +388,7 @@ discloak catalog mirror status | sync | restore [--recovery]
 | `export <dir>` | write plain JSON into an empty folder (**not encrypted**) |
 | `import <dir>` | replace the catalog with plain JSON from such a folder, then wipe the folder (every file in it overwritten with random bytes and deleted, the folder removed) once the import is saved; `--keep` leaves it. A folder with subfolders or links, or one that looks like a catalog, is refused before anything is imported. Exit 2: imported, but a file could not be wiped (open in another program) |
 | `backup create <dir>` | encrypted catalog + `discloak.key` + Reed-Solomon repair data into `<dir>\catalog-<date>` |
-| `backup verify <dir>` | check (and `--repair`) a backup, no password needed |
+| `backup verify <dir>` | check (and `--repair`) a backup, no password needed. Exit 3: damaged beyond repair, or its files are of different saves |
 | `backup restore <dir>` | into an empty folder: with the backup's key (password or `--recovery`); into the same catalog: `--force`, current password stays; another catalog: refused |
 | `mirror status` | is the mirror there and in step? (exit 2 if not) |
 | `mirror sync` | copy the catalog over the mirror |

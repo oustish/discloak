@@ -135,6 +135,20 @@ public sealed class Catalog
     public long Generation => generation;
 
     /// <summary>
+    /// What tells one save of the catalog in dir from every other: the hash of its catalog.hash.json (which lists the hashes
+    /// of all its files, and the time); "" if there is none. Not the save counter: a rollback takes that back, and the next
+    /// save then has the number of one that is gone.
+    /// </summary>
+    public static string StampOf(string dir)
+    {
+        string path = Path.Combine(dir, IntegrityFile);
+        return File.Exists(path) ? Hashing.HashFile(path) : "";
+    }
+
+    /// <summary>The stamp of the save this catalog was loaded from, or of its own last one (see StampOf).</summary>
+    public string Stamp { get; private set; } = "";
+
+    /// <summary>
     /// Loads, verifies and decrypts the catalog. A broken catalog is returned EMPTY with State = Broken (unless
     /// ignoreIntegrity). files = false: the file list (by far the largest part) is not read, for commands that never use
     /// it; Files stays empty and Save leaves its stored files as they are.
@@ -142,7 +156,8 @@ public sealed class Catalog
     public static Catalog Load(string dir, string commandName, KeyRing key, bool ignoreIntegrity = false, bool files = true)
     {
         var cat = new Catalog { Dir = dir, CommandName = commandName, Keys = key, FilesLoaded = files };
-        cat.Integrity = CheckIntegrity(dir, key, out var manifest);
+        cat.Integrity = CheckIntegrity(dir, key, out var manifest, out string stamp);
+        cat.Stamp = stamp;
         cat.generation = manifest?.Generation ?? 0;
         if (cat.Integrity.State == IntegrityState.Broken && !ignoreIntegrity) return cat;
 
@@ -262,11 +277,12 @@ public sealed class Catalog
     /// Checks the stored files of a catalog (or a snapshot / backup folder) against catalog.hash.json. Damage shows
     /// without a key; with the key, the HMAC also proves the list itself was written by this catalog in one save.
     /// </summary>
-    public static IntegrityReport CheckIntegrity(string dir, KeyRing? key) => CheckIntegrity(dir, key, out _);
+    public static IntegrityReport CheckIntegrity(string dir, KeyRing? key) => CheckIntegrity(dir, key, out _, out _);
 
-    static IntegrityReport CheckIntegrity(string dir, KeyRing? key, out IntegrityManifest? manifest)
+    static IntegrityReport CheckIntegrity(string dir, KeyRing? key, out IntegrityManifest? manifest, out string stamp)
     {
         manifest = null;
+        stamp = "";
         var report = new IntegrityReport();
         var existing = StoredFilesIn(dir);
         string manifestPath = Path.Combine(dir, IntegrityFile);
@@ -279,7 +295,9 @@ public sealed class Catalog
             return report;
         }
 
-        try { manifest = JsonStore.ReadObject<IntegrityManifest>(manifestPath); }
+        byte[] list = File.ReadAllBytes(manifestPath);
+        stamp = Hashing.HashBytes(list);
+        try { manifest = JsonStore.ParseObject<IntegrityManifest>(list, IntegrityFile); }
         catch (JsonException ex)
         {
             report.State = IntegrityState.Broken;
@@ -343,8 +361,9 @@ public sealed class Catalog
         if (SaveBlockedBy != null) throw new UserException(SaveBlockedBy);
         // CatalogLock keeps other commands out; this catches what it cannot see (a copy put there by hand, an older
         // version of the program): never save over changes this command has not read
-        if (SavesOf(Dir) is var onDisk && onDisk != generation)
-            throw new UserException($"The catalog in {Dir} was changed while this command ran (it read save {generation}, save {onDisk} is there now). " +
+        if (StampOf(Dir) != Stamp)
+            throw new UserException($"The catalog in {Dir} was changed while this command ran (it read save {generation}, " +
+                                    $"{(SavesOf(Dir) is var onDisk && onDisk == generation ? $"another save {onDisk}" : $"save {onDisk}")} is there now). " +
                                     "Nothing was saved over it; run this command again.");
 
         if (!snapshotDone)
@@ -357,9 +376,10 @@ public sealed class Catalog
         Directory.CreateDirectory(Dir);
         KeyFile.MigrateName(Dir);   // a catalog from before 0.8.0: its bdxl.key becomes discloak.key (see KeyFile.LegacyFileName)
 
-        foreach (string left in Directory.EnumerateFiles(Dir, "*" + Suffix + TempSuffix)) File.Delete(left);   // of a save that was cut off
+        DropUnfinishedSave(Dir);
 
         // 1. everything that takes time, into temp files: the catalog stays as it is until all of them are on the disk
+        string? placing = null;   // step 2: the file being put in place
         var fresh = new System.Collections.Concurrent.ConcurrentDictionary<string, string>(StringComparer.Ordinal);   // stored name -> its plaintext's hash
         try
         {
@@ -392,20 +412,30 @@ public sealed class Catalog
             manifest.Mac = manifest.ComputeMac(Keys.Current);
             string hashFile = Path.Combine(Dir, IntegrityFile);
             JsonStore.WriteObject(hashFile + NextSuffix, manifest);
+            string stamp = Hashing.HashFile(hashFile + NextSuffix);
 
-            // 2. the new files take their names, the list of their hashes last: moments, not the whole save
+            // 2. the new files take their names, the list of their hashes last: moments, not the whole save. From here on
+            // everything is on the disk: if this stops half-way, the next command completes it (FinishSave)
             foreach (var (name, plainHash) in fresh)
             {
+                placing = name;
                 Durable.Replace(Path.Combine(Dir, name + TempSuffix), Path.Combine(Dir, name));
                 lock (plainHashes) plainHashes[name] = plainHash;
             }
             foreach (string stale in StoredFilesIn(Dir).Where(n => !names.Contains(n)))   // parts no longer needed
             {
+                placing = stale;
                 File.Delete(Path.Combine(Dir, stale));
                 lock (plainHashes) plainHashes.Remove(stale);
             }
+            placing = IntegrityFile;
             Durable.Replace(hashFile + NextSuffix, hashFile);
             generation = manifest.Generation;
+            Stamp = stamp;
+        }
+        catch (Exception ex) when (placing != null && ex is (IOException or UnauthorizedAccessException))
+        {
+            throw new IOException(CannotPlace(placing!, ex) + " Nothing is lost: the new catalog is written, and the next command completes this save.", ex);
         }
         catch
         {
@@ -418,6 +448,59 @@ public sealed class Catalog
     }
 
     const string TempSuffix = ".tmp", NextSuffix = ".next";
+
+    static string CannotPlace(string name, Exception ex) =>
+        $"The catalog file {name} could not be replaced ({ex.Message.TrimEnd('.')}): another program has it open (a sync or backup program?). Close that program.";
+
+    /// <summary>A save was cut off while its files took their names (a crash, or a file another program held open).</summary>
+    public static bool HasUnfinishedSave(string dir) => File.Exists(Path.Combine(dir, IntegrityFile + NextSuffix));
+
+    /// <summary>Removes what a save that was cut off left: for whoever replaces the catalog by another state.</summary>
+    public static void DropUnfinishedSave(string dir)
+    {
+        if (!Directory.Exists(dir)) return;
+        File.Delete(Path.Combine(dir, IntegrityFile + NextSuffix));   // first: without it the rest means nothing
+        foreach (string left in Directory.EnumerateFiles(dir, "*" + Suffix + TempSuffix)) File.Delete(left);
+    }
+
+    /// <summary>
+    /// Completes a save that was cut off while its files took their names. The hash list of such a save is written
+    /// (catalog.hash.json.next) once all its files are, so if it is there, has its HMAC and every file it lists is there -
+    /// in place already, or still under its temporary name - the rest is only renaming. Otherwise nothing is touched. The
+    /// caller holds the lock. Returns whether it did; a file that still cannot be replaced is a UserException.
+    /// </summary>
+    public static bool FinishSave(string dir, KeyRing keys)
+    {
+        string hashFile = Path.Combine(dir, IntegrityFile);
+        IntegrityManifest? next;
+        try { next = JsonStore.ReadObject<IntegrityManifest>(hashFile + NextSuffix); }
+        catch (JsonException) { return false; }
+        if (next?.Mac == null || keys.Find(next.KeyId) is not { } signer || next.Generation != SavesOf(dir) + 1 || next.Mac != next.ComputeMac(signer)) return false;
+
+        var place = new List<string>();   // still to take their names
+        foreach (var (name, hash) in next.Files)
+        {
+            if (!IsStoredName(name)) return false;
+            string path = Path.Combine(dir, name);
+            if (File.Exists(path) && Hashing.SameHash(Hashing.HashFile(path), hash)) continue;
+            if (!File.Exists(path + TempSuffix) || !Hashing.SameHash(Hashing.HashFile(path + TempSuffix), hash)) return false;
+            place.Add(name);
+        }
+        string now = IntegrityFile;
+        try
+        {
+            foreach (string name in place) Durable.Replace(Path.Combine(dir, now = name) + TempSuffix, Path.Combine(dir, name));
+            foreach (string stale in StoredFilesIn(dir).Where(n => !next.Files.ContainsKey(n))) File.Delete(Path.Combine(dir, now = stale));
+            now = IntegrityFile;
+            Durable.Replace(hashFile + NextSuffix, hashFile);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new UserException("A save of the catalog was cut off and cannot be completed yet. " + CannotPlace(now, ex) + " Then run this again.");
+        }
+        DropUnfinishedSave(dir);
+        return true;
+    }
 
     /// <summary>
     /// A stored file this save keeps as it is (its part of the file list was not read) but which is still in the
@@ -541,6 +624,7 @@ public sealed class Catalog
         string snap = Path.Combine(dir, HistoryFolder, id);
         bool trusted = VerifySnapshot(dir, id, key).Count == 0;
         CreateSnapshot(dir, commandName, keep + 1);
+        DropUnfinishedSave(dir);
 
         var inSnapshot = StoredFilesIn(snap);
         foreach (string name in inSnapshot) Durable.Copy(Path.Combine(snap, name), Path.Combine(dir, name));

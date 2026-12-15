@@ -504,10 +504,10 @@ public class EndToEndTests : IDisposable
             Assert.True(CopyOf("b.bin").DamagedAsStaged);
         }
 
-        // on a burned disc: rebuild without --from, from the sources
+        // on a burned disc: rebuild, the spoiled packs from the sources
         Assert.Equal(0, Discloak("burned", "DISC-0001"));
         text = Run("verify", "DISC-0001", disc, "--deep").Text;
-        Assert.Contains("'restage DISC-0001 <dir>' without --from", text);
+        Assert.Contains($"'restage DISC-0001 <dir> --from {disc}' builds those packs again from the source files", text);
         Assert.Equal(0, Discloak("restage", "DISC-0001", tmp.File("re")));
         Assert.False(CopyOf("b.bin").IsDamaged);
         Assert.False(CopyOf("b.bin").DamagedAsStaged);

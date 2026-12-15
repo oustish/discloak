@@ -4,6 +4,41 @@ What changed in each version of Discloak, called **bdxl** before 0.8.0 (the entr
 name). Versions are `major.minor.patch`; see [CONTRIBUTING.md](CONTRIBUTING.md#versions) for what raises which part.
 `discloak version` shows the version of an exe.
 
+## 0.15.1 - 2026-12-15
+
+Fixes from a review of 0.13.1 to 0.15.0. The first three could leave you with a backup that is worse than it looks, see
+**Check**. Nothing changes in the format of discs or catalogs.
+
+- **A split file that changed while its size and time did not** (a VeraCrypt container larger than a disc) could be stored in
+  parts of different versions. Each part was intact, so `stage`, `verify --deep` and `status` found nothing wrong, and only
+  `restore` failed. Now `stage` reads the whole file once before it stores parts of it, and checks the parts already on discs
+  as well; a changed file is left out and read again by the next `scan`. This costs one more read of the file in every
+  `stage` run that stores a part of it. **Check**: if you have split files on discs, `scan --full` now checks their parts too
+  (it reads the files, not the discs; the file must still be what it was when you staged it). It names a part that does not belong,
+  and the next `stage` stores it again.
+- **`restage --from` no longer declares a file good that was already damaged when it was staged.** It took over the pack, since
+  its hash was right, and removed the mark. Now such a pack is rebuilt from the source files. If they are not all there, it is
+  taken over for the other files in it, and the damaged one stays marked (exit code 2). **Check**: if you ran `restage --from`
+  on a disc for which `verify --deep` had reported damage *already in what was staged*, run `verify --deep` on the new disc.
+- **`catalog backup create` while another command saved** could write a backup with files of two saves, which cannot be
+  restored, and report success. It now reads them again until they belong together. **Check**: `catalog backup verify` finds
+  such a backup now (`NOT USABLE`, exit code 3); `verify` does for the `_catalog` on a disc.
+- **An added session always brings the repair data of `disc.json` and `discloak.key`**, even if there is no room for the
+  manifest's. Without it `verify` reported a problem on an intact disc, every time. For discs burned that way it now only notes that
+  the repair data is of an earlier session. A recovery key made since then is no longer hidden by the older repair data.
+- **Damaged repair data no longer keeps a good `discloak.key` from being read**: `init --key-from` and `verify` could stop with
+  an error over a single wrong digit in it. `catalog backup verify` and `restore` go on as well.
+- **`restore --salvage` run again never makes things worse**: what it reads only fills the gaps of the `.damaged` file that is
+  there, and if that completes the file, it is restored. Of a split file only the parts with gaps are read again. Once a
+  file is restored, its `.damaged` and `.damaged.txt` are removed.
+- Only the disc that gets a file or part that needs all of it goes without the manifest's repair data, not every disc of the
+  plan. `plan` says which.
+- `verify` and every save now notice that the catalog was changed meanwhile also when a `catalog rollback` was part of it.
+  Before, the save number could be the same again, and changes of another command were lost.
+- **A save of the catalog cut off while its files are put in place** (a program that keeps one open for more than 10
+  seconds, a crash) left the catalog broken until a rollback. Now the next command completes it.
+- Docs: `--mount` often cannot tell `stage --append` about space taken by a pack that was burned again; what to do instead.
+
 ## 0.15.0 - 2026-12-13
 
 - **After a key rotation, everything staged uses the new key** - now also a session appended to an older disc

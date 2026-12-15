@@ -26,7 +26,12 @@ big. With `--split`, it is cut into parts, one per disc.
   have parts to store.
 - Once a file has parts on discs, its remaining parts are staged even without `--split`, with the same layout.
 - Parts are never compressed (their layout is fixed in plain bytes).
-- The source must stay exactly as scanned (same size and time) while its parts are staged; otherwise run `scan` again.
+- The source must stay exactly as scanned while its parts are staged; otherwise run `scan` again. To be sure of that, every
+  `stage` run that stores parts of a file first reads the whole file once: some programs change a file and keep its time
+  (VeraCrypt does, for its containers), and parts of two versions never make the file again.
+- That read also checks the parts already on discs, and so does `scan --full`. A part found to be of another version is named in
+  a WARNING, no longer counts, and is pending again. Up to 0.15.0 nothing noticed such parts but `restore`: if you
+  staged split files with an older version, run `scan --full` once.
 - If a disc with one part is lost, only that part is pending again.
 
 ## Restoring

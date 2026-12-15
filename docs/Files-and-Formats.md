@@ -54,8 +54,9 @@ opened. Back up the whole folder.
   data\000\000002.pack     encrypted on its own; all packs have the same size (the last one is filled up with zeros)
   ...                      1000 per folder
   _catalog\                (stage --with-catalog) a catalog backup, see below
-  _repair\                 repair data for manifest*.enc, discloak.key and disc.json (since 0.15.0; not on a disc that had no room):
+  _repair\                 repair data for manifest*.enc, discloak.key and disc.json (since 0.15.0; the manifest's only if the disc had room):
     <each>.par             Reed-Solomon repair blocks: up to a fifth of the file and its repair data may be damaged
+                           (a tenth or less of the manifest if a session has more than some 200,000 files)
     <each>.repair.json     block size, per-block SHA-256 - both as in a catalog backup, see below
   _program\                the program that staged the disc (unless --without-program; discs from before 0.9.0 have none):
     discloak.exe           self-contained (Windows x64): runs with nothing installed

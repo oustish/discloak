@@ -369,7 +369,7 @@ public sealed class VerifyCommand : ICommand
         using (held)
         {
             var now = c;
-            if (Catalog.SavesOf(dir) != c.Cat.Generation)
+            if (Catalog.StampOf(dir) != c.Cat.Stamp)
             {
                 now = new Ctx(Catalog.Load(dir, "verify", c.Keys), c.Opt);
                 if (now.Cat.Integrity.State != IntegrityState.Ok)
@@ -421,10 +421,9 @@ public sealed class VerifyCommand : ICommand
                 : $"""
 
                   Some damage was already in what was staged: those packs read back exactly as they were written, and their
-                  files still do not come back intact. Reading them again will not change that, and 'restage --from' (which
-                  reuses packs whose hash matches) would bring it back. The files still on their source are pending again
-                  already: the next 'stage' backs them up. To rebuild this disc: 'restage {disc.Label} <dir>' without --from
-                  builds every pack again from the source files.
+                  files still do not come back intact. Reading them again will not change that. The files still on their source
+                  are pending again already: the next 'stage' backs them up. To rebuild this disc:
+                  'restage {disc.Label} <dir> --from {mount}' builds those packs again from the source files.
                   """);
         if (packs.Count == 0) return;
         if (notBurned)
@@ -463,11 +462,13 @@ public sealed class VerifyCommand : ICommand
         var marked = new HashSet<Place>();
         var cleared = new List<string>();
         var keptAsStaged = new HashSet<Place>();
+        var otherVersion = new HashSet<Place>();
         bool changed = false;
         foreach (var f in c.Cat.Files)
             foreach (var b in f.Backups.Where(b => b.Disc == disc.Label))
             {
-                if (damageAt.TryGetValue(b.Place, out var found))
+                if (b.IsOtherVersion) otherVersion.Add(b.Place);   // the part may well be intact: that is not what is wrong with it
+                else if (damageAt.TryGetValue(b.Place, out var found))
                 {
                     if (!b.IsDamaged) { b.DamagedUtc = now; marked.Add(b.Place); }
                     // damage already in what was staged stays known as such; packs found right this time drop out
@@ -511,6 +512,9 @@ public sealed class VerifyCommand : ICommand
         if (keptAsStaged.Count > 0)
             Console.WriteLine($"\n{keptAsStaged.Count:N0} file copy(ies) on {disc.Label} stay recorded as damaged although their packs read back " +
                               "as staged: the damage was already in what was staged, so only a --deep check of the whole file can clear it.");
+        if (otherVersion.Count > 0)
+            Console.WriteLine($"\n{otherVersion.Count:N0} part(s) of split files on {disc.Label} stay recorded as damaged: they were stored from another " +
+                              "version of the file than its other parts, so they do not belong together, however well they read.");
         return changed;
     }
 
@@ -688,6 +692,8 @@ public sealed class VerifyCommand : ICommand
             var good = new List<string>();
             var rebuilds = new List<string>();
             var bad = new List<string>();
+            var outdated = new List<string>();   // what it is for was replaced by a later session (0.15.0 left its repair data out if there was no room)
+            bool earlier = DiscRepair.IsOfEarlierSession(mount, noCache);
             foreach (string path in Directory.GetFiles(repair, "*.repair.json").Order(StringComparer.OrdinalIgnoreCase))
             {
                 string name = Path.GetFileName(path)[..^".repair.json".Length];
@@ -695,15 +701,19 @@ public sealed class VerifyCommand : ICommand
                 {
                     var r = CatalogCommand.Load(mount, name, noCache, repairDir: repair);
                     if (r.Status == RsStatus.Ok) good.Add(name);
+                    else if (earlier && name is (DiscFiles.InfoName or KeyFile.FileName) && !reported.Contains(name)) outdated.Add(name);
                     else if (r.Status == RsStatus.Repaired && r.BadData > 0 && reported.Contains(name)) rebuilds.Add(name);
-                    else bad.Add(r.Status == RsStatus.Unrecoverable ? $"{name} is damaged beyond what it can rebuild"
+                    else bad.Add(r.Status == RsStatus.Unrecoverable ? (reported.Contains(name) ? $"{name} is damaged beyond what it can rebuild" : $"the repair data of {name} does not match it")
                                  : r.BadData > 0 ? $"{name} is damaged; the repair data rebuilds it whenever it is read" : $"the repair data of {name} is damaged itself ({name} is intact)");
                 }
                 catch (UserException) { bad.Add($"the repair data of {name} cannot be read"); }
             }
-            Report(DiscRepair.FolderName, bad.Count > 0 ? string.Join("; ", bad) : good.Count + rebuilds.Count == 0 ? "holds no repair data" : null,
+            Report(DiscRepair.FolderName, bad.Count > 0 ? string.Join("; ", bad) : good.Count + rebuilds.Count + outdated.Count == 0 ? "holds no repair data" : null,
                    $" ({(good.Count > 0 ? string.Join(", ", good) + ": intact" : "")}{(good.Count > 0 && rebuilds.Count > 0 ? "; " : "")}" +
                    $"{(rebuilds.Count > 0 ? string.Join(", ", rebuilds) + ": damaged, rebuilt from here whenever it is read" : "")})");
+            if (outdated.Count > 0)
+                Console.WriteLine($"  -        {DiscRepair.FolderName}: its data for {string.Join(", ", outdated)} is of an earlier session, so it does not protect " +
+                                  (outdated.Count == 1 ? "it as it is now" : "them as they are now") + " (the later session had no room for its own)");
         }
 
         // _program: the program that wrote the disc - its exe, source and licenses readable, the source zip whole
@@ -743,19 +753,25 @@ public sealed class VerifyCommand : ICommand
             try
             {
                 int intact = 0, repairable = 0, lost = 0;
+                var stored = new Dictionary<string, string>(StringComparer.Ordinal);   // the catalog files: SHA-256
+                byte[]? hashList = null;
                 foreach (string name in CatalogCommand.RepairNames(backup))
                 {
                     try
                     {
-                        var status = CatalogCommand.Load(backup, name, noCache).Status;
+                        var (status, data, _, _, _) = CatalogCommand.Load(backup, name, noCache);
+                        if (Catalog.IsStoredName(name)) stored[name] = Hashing.HashBytes(data);
+                        if (name == Catalog.IntegrityFile) hashList = data;
                         if (status == RsStatus.Ok) intact++;
                         else if (status == RsStatus.Repaired) repairable++;
                         else lost++;
                     }
                     catch (UserException) { lost++; }
                 }
+                var mixed = lost == 0 && hashList != null ? CatalogCommand.NotOfOneSave(stored, hashList) : [];
                 Report(DiscFiles.CatalogBackupName,
-                    lost > 0 ? $"{lost:N0} file(s) damaged beyond what the repair data can rebuild" + (repairable > 0 ? $", {repairable:N0} damaged but repairable" : "")
+                    mixed.Count > 0 ? $"its files are not of one save of the catalog, so it cannot be restored ({string.Join("; ", mixed)})"
+                    : lost > 0 ? $"{lost:N0} file(s) damaged beyond what the repair data can rebuild" + (repairable > 0 ? $", {repairable:N0} damaged but repairable" : "")
                     : repairable > 0 ? $"{repairable:N0} file(s) damaged, but the repair data can rebuild them ('catalog backup restore' does as it reads)"
                     : null,
                     $" ({intact:N0} file(s) intact, checked against their repair data)");

@@ -1,4 +1,4 @@
-# Discloak – handoff notes (state as of 2026-12-13, version 0.15.0; called bdxl before 0.8.0)
+# Discloak – handoff notes (state as of 2026-12-15, version 0.15.1; called bdxl before 0.8.0)
 
 How to build, test, version and commit: [`../CONTRIBUTING.md`](../CONTRIBUTING.md). Changes per version:
 [`../CHANGELOG.md`](../CHANGELOG.md). License: PolyForm Shield 1.0.0 ([`../LICENSE.md`](../LICENSE.md),
@@ -6,6 +6,21 @@ How to build, test, version and commit: [`../CONTRIBUTING.md`](../CONTRIBUTING.m
 copied next to `discloak.exe` by publish (`Discloak.csproj`); `BuildInfo.Copyright`/`License` for `version`.
 
 ## Status
+- **Review fixes (0.15.1; tests: `DataSafetyTests`):**
+  - Split files: `StageCommand.SplitSources` reads a file whole once per run before its first part (`PartHasher`) and compares
+    every part with that; `SplitCheck.MarkOtherVersions` (also `scan` when it reads a file with parts) marks parts on discs of
+    another version: `BackupRef.IsOtherVersion` = damaged as staged **without** `DamagedPacks`, since the part itself reads back intact.
+    `verify` must not clear it, `restage` takes it over with its mark, `restore` uses it only if there is no other.
+  - `RestageCommand`: `spoiled` packs (a copy `DamagedAsStaged`) are rebuilt although their hash matches, if the source of every
+    copy in them checks out (`CanRebuild`); else taken over and the copy's mark stays (`stillDamaged`).
+  - `CatalogCommand.ReadOneSave` / `NotOfOneSave`: a backup is compared with its own `catalog.hash.json`, when made and when checked.
+  - `DiscRepair.Write` drops only the manifest's data when there is no room; an added session always gets the two small files',
+    from the reserve if need be. `IsOfEarlierSession`: discs of 0.15.0 without. `RepairMeta.MakesSense` before any use of it.
+  - `Packer.Wide`: a piece that fits only without the repair room widens its own (empty) bin, `Bin.Widened`.
+  - `Salvage.Settle` / `Improve`: a `.damaged` file is only ever filled in; `Earlier` reads it back by its report (same hash).
+  - `Catalog.StampOf` (hash of `catalog.hash.json`), not the save counter, tells saves apart: a rollback takes the counter back.
+  - `Catalog.FinishSave` (from `Program.OpenCatalog`, under the lock): `catalog.hash.json.next` exists only once every file of a save is
+    written, so a save cut off while renaming is completed. Whatever replaces the catalog by another state calls `DropUnfinishedSave`.
 - **Rotation, repair data, salvage (0.15.0):** `stage --append` and `restage` encrypt with `c.Key`, never the disc's own
   key; `DiscRecord.KeyId` = the latest session's (`AppendSession.KeyIdBefore` for `discard`, and for verify while the
   session is only staged). `DiscRepair` (`_repair/`): `Rs` data for the session's manifest, `discloak.key`, `disc.json`;
@@ -26,8 +41,8 @@ copied next to `discloak.exe` by publish (`Discloak.csproj`); `BuildInfo.Copyrig
   `CatalogLock` (`catalog.lock`, held open with delete-on-close) is taken by `Program.Run` before loading for every command
   with `ICommand.LocksCatalogFor` (default: needs the catalog and is not read-only), and for a pending migration. verify
   takes it only in `VerifyCommand.Record`: it waits for the lock, loads the catalog again if it was saved meanwhile
-  (`Catalog.SavesOf` != `Generation`) and applies what it found there - so nothing in verify may change `c.Cat` before that.
-  `Catalog.Save` refuses if `SavesOf` is not the save it loaded. Without the lock, `OpenCatalog` loads again before it calls a
+  (`Catalog.StampOf` != `Stamp`) and applies what it found there - so nothing in verify may change `c.Cat` before that.
+  `Catalog.Save` refuses if that is not the save it loaded. Without the lock, `OpenCatalog` loads again before it calls a
   catalog broken (another command may be saving). `CatalogKind.KeyMissing` = catalog files or history without
   `discloak.key`: `CatalogSetup.KeyMissing` (the message), `PutKeyBack` (`init --key-from`). `Durable`: flushed to the disk
   before the rename, and a rename that waits for a file somebody has open; use it for everything a crash must not
@@ -356,7 +371,8 @@ initializer sets `DISCLOAK_PASSWORD` and `DISCLOAK_AGENT=off` and makes packs sm
 | `EmptyFileTests` | an empty file and the copy after it at the same position: verify, scandisc, restore, restage (with and without a source), a disc an older restage spoiled is found, an empty file at a pack's end, no disc or session for empty files alone |
 | `CatalogLockTests` | a second changing command refused and reading ones not, no lost changes, a save over an unread one refused, verify waiting for another command and recording into what it left (or not, and saying so), a catalog without its key (nothing created over it, put back from a disc, the mirror), a save that fails leaves the catalog as it was, a file open elsewhere is waited for |
 | `ScanTests` | a file changed behind its time stamp: left out by stage, read again and named by the next scan, also when nothing was staged; unreadable files and links listed, exit codes |
-| `SalvageTests` | a disc with a damaged manifest, key file and disc.json still gives its catalog back; a replaced key file is not "repaired" to the old one; no repair data where a file or split part needs the room; its size; `--salvage`: zeros and the list of them, two damaged copies make one whole file, compressed files up to the damage, split files over several runs |
+| `DataSafetyTests` | the fixes of 0.15.1: split files changed between their parts (and mixed parts already on discs), restage of a spoiled pack, backups while another command saves, sessions and discs without room for repair data, damaged repair data, salvage run again, a save number used again, a save cut off while renaming |
+| `SalvageTests` | a disc with a damaged manifest, key file and disc.json still gives its catalog back; a replaced key file is not "repaired" to the old one; no repair data for the manifest where a file or split part needs the room; its size; `--salvage`: zeros and the list of them, two damaged copies make one whole file, compressed files up to the damage, split files over several runs |
 | `OptionsTests`, `SizeTextTests` | argument parsing, flags, dates in UTC, sizes and money |
 | `EndToEndTests` | real commands via `Program.Main`: stage/verify/burn/restore, `cost report` and `discs` line up labels of any length, `version` (and `--version`) and the build every staged disc records (disc.json, the catalog, `discs`, kept by restage), discard gives numbers back down to the highest disc still in the catalog (burn the 4th: the next is the 5th; burn the 1st: the 2nd), what verify prints (what it checks, every file with `--deep` lined up as `OK`/`DAMAGED`, a damaged pack as soon as it is read), `verify --packs` (only those packs; with `--deep` whole files checked, partial ones decrypted; the advice to burn a damaged pack again; parsing), `verify --mark-burned` (only when everything checks out; refused with `--packs`; the advice for a burned disc), damaged copies recorded by verify (plain: every file in a damaged pack; `--deep`: only the failing ones) stop counting (pending again, status, find), stay marked on a repeat, lose the mark with a WARNING when read back intact (`--deep`, `--packs`), and restage clears them, a mark names its packs and goes once those read back right (`--packs 3` clears a file spanning packs 2-3), damage already in what was staged (catalog hash of a bad pack) is not cleared by reading the packs again, gets its own advice, and restage without --from clears it, `verify --files` reads only the matching files' packs (find shows them), a folder not in an optical drive is checked but nothing recorded (no marks set or cleared, `--mark-burned` refused) unless `--as-disc`, verify checks the disc's other files (each kind of damage found by a plain verify, with and without `--no-cache`, `_catalog` against its repair data), manifest hashes recorded by the first `--deep` verify of an older disc and the manifests compared with the catalog, progress lines of stage/restore/restage, of equally full discs the one with the largest file staged first, tiny files in one pack, a damaged pack (verify names it, restore loses only its file), restore from a copy on another disc, restage taking intact packs from the old disc and rebuilding the damaged one, restage without a source (refused / `--allow-partial`), sequential packing lays files onto the discs in Explorer order (`plan` shows each disc's stretch, `--packing` overrides the setting), copies never share a disc when the packing changes between runs, 1 vs 4 scan threads give the same catalog, moved files keep their record (also across separately scanned locations), split restore one drive at a time, lost + restage (same layout), hand-edited catalog |
 | `EncryptedDiscTests` | nothing on a disc shows names/hashes/counts, two discs with different files look alike, `discloak.key` + README + packs.sha256 + key ids on the disc, verify + restore, a lost catalog rebuilt with `init --key-from` + `scandisc` (wrong/no password refused; unverified until `verify`), plain discs refused, old and new discs across a password change, `_catalog` repaired without and restored with the password, standalone backup, restage keeps the layout, a disc of another key refused (restage, restore) |

@@ -99,8 +99,9 @@ public class SalvageTests : IDisposable
         Ok("plan");
         var (code, text) = Run("stage", tmp.File("stg"));
         Assert.Equal(0, code);
-        Assert.Contains("no _repair folder", text);
-        Assert.False(Directory.Exists(Path.Combine(Disc(1), DiscRepair.FolderName)));
+        Assert.Contains("_repair has no repair data for manifest.enc", text);              // the two small files keep theirs
+        Assert.Equal(["disc.json.par", "disc.json.repair.json", "discloak.key.par", "discloak.key.repair.json"],
+                     Directory.GetFiles(Path.Combine(Disc(1), DiscRepair.FolderName)).Select(f => Path.GetFileName(f)!).Order(StringComparer.Ordinal));
         Assert.True(DiscSpace.Folder(Disc(1)) <= 1_000_000);
         Assert.Equal(0, Run("verify", "DISC-0001", Disc(1), "--deep").Code);
     }

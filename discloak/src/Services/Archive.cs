@@ -155,7 +155,7 @@ public sealed class Archive
     /// the part size of a new split, still follow the blank discs.
     /// </summary>
     /// <param name="programSpace">kept free on every disc for the program folder (DiscProgram.SpaceFor)</param>
-    /// <param name="repairSpace">also kept free on every disc, for DiscRepair - unless something pending only fits without it</param>
+    /// <param name="repairSpace">also kept free on every disc, for DiscRepair - but for a disc that gets a piece which only fits without it</param>
     /// <param name="packing">Packing.Largest (Allocate) or Packing.Sequential (Packer.Sequential, in ExplorerOrder)</param>
     public PlanResult MakePlan(bool split = false, IReadOnlyList<BlankDisc>? into = null, long programSpace = 0, string packing = Packing.Largest, long repairSpace = 0)
     {
@@ -175,15 +175,11 @@ public sealed class Archive
         Func<BlankDisc, long> roomOf = b => DiscFormat.Room(Math.Max(0, b.Usable - programSpace - repairSpace));
         Func<Piece, long> sizeOf = p => StoredSizeOf(cat.Settings, p) + DiscSpace.ManifestShare(p);
         long largest = cat.Blanks.Select(roomOf).DefaultIfEmpty(0).Max();
-        if (repairSpace > 0)
-        {
-            // a file that fills a whole disc, or the next part of one split before there was repair data (its parts are as
-            // large as a disc was then), goes before it: 'stage' writes the repair data only where room is left
-            long with = largest, without = cat.Blanks.Select(b => DiscFormat.Room(Math.Max(0, b.Usable - programSpace))).DefaultIfEmpty(0).Max();
-            if (pendingFiles.Any(f => (Layouts(live[f.Sha256], f.Sha256).FirstOrDefault() is { } had ? SplitLayout.Pieces(f, had.PartSize).Max(sizeOf) : sizeOf(Piece.Whole(f)))
-                                      is var size && size > with && size <= without))
-                (repairSpace, largest) = (0, without);
-        }
+        // a file that fills a whole disc, or the next part of one split before there was repair data (its parts are as
+        // large as a disc was then), goes before it, on its own disc: 'stage' writes the repair data only where room is left
+        Func<BlankDisc, long> wideRoomOf = b => DiscFormat.Room(Math.Max(0, b.Usable - programSpace));
+        long widest = cat.Blanks.Select(wideRoomOf).DefaultIfEmpty(0).Max();
+        var wide = new Packer.Wide(p => sizeOf(p) is var size && size > largest && size <= widest, wideRoomOf);
         long PartSizeFor(FileRecord f) => largest - DiscSpace.ManifestShare(new Piece(f, 1, 2, 0, 0));
         var pending = new List<Piece>();
         var copyOf = new List<int>();   // per pending piece: which of its missing copies it is (0: the first) - sequential runs
@@ -203,7 +199,7 @@ public sealed class Archive
                 foreach (var piece in SplitLayout.Pieces(f, layout.PartSize))
                     for (int n = layout.DiscsWith(piece.Part); n < missing; n++) Want(piece, n - layout.DiscsWith(piece.Part));
             }
-            else if (cat.Blanks.Count > 0 && sizeOf(Piece.Whole(f)) > largest)
+            else if (cat.Blanks.Count > 0 && sizeOf(Piece.Whole(f)) > widest)
             {
                 if (split && PartSizeFor(f) is > 0 and long partSize)
                     for (int n = 0; n < missing; n++) foreach (var piece in SplitLayout.Pieces(f, partSize)) Want(piece, n);
@@ -225,8 +221,8 @@ public sealed class Archive
             // the first copies of everything in the order of the source folders, then the second copies, ...
             ? Packer.Sequential(placeable.GroupBy(x => x.Copy).OrderBy(g => g.Key)
                                          .Select(g => g.Select(x => x.Piece).OrderBy(SequenceKey, ExplorerOrder.Instance).ThenBy(p => p.Part)),
-                                into ?? cat.Blanks, sizeOf, GroupOf, into != null ? Holds : null, roomOf)
-            : Packer.Allocate(placeable.Select(x => x.Piece), into ?? cat.Blanks, sizeOf, GroupOf, into != null ? Holds : null, roomOf);
+                                into ?? cat.Blanks, sizeOf, GroupOf, into != null ? Holds : null, roomOf, wide)
+            : Packer.Allocate(placeable.Select(x => x.Piece), into ?? cat.Blanks, sizeOf, GroupOf, into != null ? Holds : null, roomOf, wide);
         var unplaced = leftover.Concat(pending.Where(p => tooBigSet.Contains(p.File))).ToList();
         return new PlanResult(bins, unplaced, tooBig, pending, furtherCopies, packing);
     }
